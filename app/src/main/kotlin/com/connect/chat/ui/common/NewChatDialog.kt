@@ -237,11 +237,11 @@ fun NewChatDialog(
                         Text(
                             text = when {
                                 trimmed.isBlank() ->
-                                    "Enter an exact Email ID, Name, or Mobile No. to search Connect users"
+                                    "Enter an exact Email ID, Name, or Mobile No. to search ZeroTrace users"
                                 !isEligibleRemoteQuery(trimmed) ->
                                     "Keep typing a complete Email ID, Name (3+ chars), or Mobile No. (7+ digits)"
                                 hasSearched ->
-                                    "No Connect user found matching \"$trimmed\""
+                                    "No ZeroTrace user found matching \"$trimmed\""
                                 else ->
                                     "Searching..."
                             },

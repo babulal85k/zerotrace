@@ -61,6 +61,8 @@ interface ChatRepository {
         mediaSizeBytes: Long? = null
     ): Message
     suspend fun receiveIncomingMessage(message: Message, senderName: String? = null, senderHandle: String? = null)
+    suspend fun updateMessagesStatus(messageIds: List<String>, status: MessageStatus)
+    suspend fun markIncomingMessagesReadAndGetIds(conversationId: String, senderId: String): List<String>
     suspend fun deleteMessageForMe(messageId: String, conversationId: String)
     suspend fun deleteMessageByRemoteRevoke(targetMessageId: String, senderId: String)
     suspend fun ensureIncomingCallerContact(callerId: String, callerName: String, callerHandle: String, markSaved: Boolean)
@@ -184,7 +186,7 @@ class LocalChatRepository(
     ): User {
         val user = User(
             id = uid,
-            name = name.ifBlank { "Connect User" },
+            name = name.ifBlank { "ZeroTrace User" },
             phoneOrHandle = phoneOrHandle.ifBlank { email.ifBlank { phoneNumber.ifBlank { uid } } },
             email = email.takeIf { it.isNotBlank() },
             phoneNumber = phoneNumber.takeIf { it.isNotBlank() },
@@ -228,7 +230,7 @@ class LocalChatRepository(
             phoneOrHandle = phoneOrHandle.ifBlank { resolvedEmail.ifBlank { resolvedPhone } },
             email = resolvedEmail,
             phoneNumber = resolvedPhone,
-            statusMessage = "Connect User • Device-Only",
+            statusMessage = "ZeroTrace User • Device-Only",
             avatarSeed = contactId,
             lastSeen = System.currentTimeMillis(),
             isOnline = true,
@@ -257,7 +259,7 @@ class LocalChatRepository(
             receiverId = recipientId,
             content = content,
             type = type,
-            status = MessageStatus.SENT,
+            status = MessageStatus.SENDING,
             timestamp = System.currentTimeMillis(),
             mediaDurationSeconds = mediaDurationSeconds,
             mediaLocalPath = mediaLocalPath,
@@ -281,7 +283,7 @@ class LocalChatRepository(
             database.saveContact(
                 Contact(
                     id = senderId,
-                    name = senderName?.takeIf { it.isNotBlank() } ?: cleanHandle ?: "Connect User",
+                    name = senderName?.takeIf { it.isNotBlank() } ?: cleanHandle ?: "ZeroTrace User",
                     phoneOrHandle = cleanHandle ?: senderId,
                     email = parsedEmail,
                     phoneNumber = parsedPhone,
@@ -293,7 +295,7 @@ class LocalChatRepository(
                 )
             )
         } else {
-            val updatedName = if (!senderName.isNullOrBlank() && (existingContact.name == "Connect User" || existingContact.name == existingContact.id)) {
+            val updatedName = if (!senderName.isNullOrBlank() && (existingContact.name == "ZeroTrace User" || existingContact.name == "Connect User" || existingContact.name == existingContact.id)) {
                 senderName
             } else {
                 existingContact.name
@@ -363,11 +365,11 @@ class LocalChatRepository(
             database.saveContact(
                 Contact(
                     id = callerId,
-                    name = callerName.ifBlank { cleanHandle ?: "Connect User" },
+                    name = callerName.ifBlank { cleanHandle ?: "ZeroTrace User" },
                     phoneOrHandle = cleanHandle ?: callerId,
                     email = parsedEmail,
                     phoneNumber = parsedPhone,
-                    statusMessage = "Connect User • Device-Only",
+                    statusMessage = "ZeroTrace User • Device-Only",
                     avatarSeed = callerId,
                     lastSeen = System.currentTimeMillis(),
                     isOnline = true,
@@ -387,6 +389,18 @@ class LocalChatRepository(
                 )
             )
         }
+    }
+
+    override suspend fun updateMessagesStatus(messageIds: List<String>, status: MessageStatus) {
+        database.updateMessagesStatus(messageIds, status)
+    }
+
+    override suspend fun markIncomingMessagesReadAndGetIds(conversationId: String, senderId: String): List<String> {
+        val ids = database.markIncomingMessagesRead(conversationId, senderId)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.notificationManager.cancelConversationNotification(conversationId)
+        }
+        return ids
     }
 
     suspend fun getConversationIdForContact(contactId: String): String? =
@@ -433,7 +447,7 @@ class LocalChatRepository(
         database.saveConversation(
             conversationId = newConvId,
             contactId = contact.id,
-            lastMessage = "Saved Connect ID • Ready to chat & call",
+            lastMessage = "Saved ZeroTrace ID • Ready to chat & call",
             timestamp = System.currentTimeMillis(),
             unreadCount = 0,
             isPinned = false,

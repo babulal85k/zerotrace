@@ -22,8 +22,8 @@
             <InsightsFilterSettings>
               <option name="connection">
                 <ConnectionSetting>
-                  <option name="appId" value="com.connect.messenger" />
-                  <option name="mobileSdkAppId" value="1:143403177530:android:457996da622ad7a49bc703" />
+                  <option name="appId" value="com.zerotrace.chat" />
+                  <option name="mobileSdkAppId" value="1:143403177530:android:bf75981e118d66269bc703" />
                   <option name="projectId" value="connect-cd680" />
                   <option name="projectNumber" value="143403177530" />
                 </ConnectionSetting>

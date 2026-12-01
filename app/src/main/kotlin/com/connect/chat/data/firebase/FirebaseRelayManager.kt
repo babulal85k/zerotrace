@@ -9,6 +9,7 @@ import com.connect.chat.data.local.LocalMediaManager
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Message
+import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StatusItem
 import com.connect.chat.data.local.models.StatusMediaType
@@ -44,6 +45,28 @@ data class LiveTextDraft(
     val timestamp: Long
 )
 
+data class AdminRegisteredUser(
+    val uid: String,
+    val name: String,
+    val email: String,
+    val phoneNumber: String,
+    val connectId: String,
+    val statusMessage: String,
+    val avatarSeed: String,
+    val isOnline: Boolean,
+    val lastSeen: Long
+)
+
+data class AdminActivityEvent(
+    val id: String,
+    val uid: String,
+    val userName: String,
+    val userHandle: String,
+    val action: String,
+    val detail: String,
+    val timestamp: Long
+)
+
 /**
  * FirebaseRelayManager handles real-time transit message delivery, user discovery,
  * presence, and WebRTC call signaling.
@@ -66,6 +89,7 @@ class FirebaseRelayManager(
     private var presenceRef: DatabaseReference? = null
     private var callsRef: DatabaseReference? = null
     private var liveRef: DatabaseReference? = null
+    private var activityRef: DatabaseReference? = null
 
     private val _connectionStatus = MutableStateFlow(FirebaseConnectionStatus.CONNECTING)
     val connectionStatus = _connectionStatus.asStateFlow()
@@ -76,8 +100,20 @@ class FirebaseRelayManager(
     private val _incomingLiveDrafts = MutableStateFlow<Map<String, LiveTextDraft>>(emptyMap())
     val incomingLiveDrafts = _incomingLiveDrafts.asStateFlow()
 
+    private val _adminUsers = MutableStateFlow<List<AdminRegisteredUser>>(emptyList())
+    val adminUsers = _adminUsers.asStateFlow()
+
+    private val _adminActivity = MutableStateFlow<List<AdminActivityEvent>>(emptyList())
+    val adminActivity = _adminActivity.asStateFlow()
+
+    private val _adminDashboardError = MutableStateFlow<String?>(null)
+    val adminDashboardError = _adminDashboardError.asStateFlow()
+
+    @Volatile
+    private var isCurrentUserSuperAdmin = false
+
     private var currentUserId: String = ""
-    private var currentUserName: String = "Connect User"
+    private var currentUserName: String = "ZeroTrace User"
     private var currentUserHandle: String = ""
     private var currentUserEmail: String = ""
     private var currentUserPhone: String = ""
@@ -94,6 +130,13 @@ class FirebaseRelayManager(
     private var callsQueryRef: com.google.firebase.database.Query? = null
     private var connectedListener: ValueEventListener? = null
 
+    private var adminUsersListener: ValueEventListener? = null
+    private var adminPresenceListener: ValueEventListener? = null
+    private var adminActivityListener: ValueEventListener? = null
+    private var adminActivityQuery: com.google.firebase.database.Query? = null
+    private var cachedUsersSnapshot: DataSnapshot? = null
+    private var cachedPresenceSnapshot: DataSnapshot? = null
+
     fun initialize(customDbUrl: String? = null) {
         scope.launch {
             ensureDatabaseInitialized(customDbUrl)
@@ -102,7 +145,7 @@ class FirebaseRelayManager(
 
     @Synchronized
     private fun ensureDatabaseInitialized(customDbUrl: String? = null): Boolean {
-        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null) {
+        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null) {
             return true
         }
         return try {
@@ -122,6 +165,7 @@ class FirebaseRelayManager(
             presenceRef = db.getReference("presence")
             callsRef = db.getReference("calls")
             liveRef = db.getReference("live")
+            activityRef = db.getReference("activity")
 
             if (_connectionStatus.value != FirebaseConnectionStatus.CONNECTED) {
                 _connectionStatus.value = FirebaseConnectionStatus.CONNECTING
@@ -141,7 +185,8 @@ class FirebaseRelayManager(
         email: String = "",
         phoneNumber: String = "",
         statusMessage: String = "🔒 Storing chats strictly on this device",
-        avatarSeed: String = uid
+        avatarSeed: String = uid,
+        isSuperAdmin: Boolean = false
     ) {
         scope.launch {
             if (!ensureDatabaseInitialized()) {
@@ -151,7 +196,25 @@ class FirebaseRelayManager(
             val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
             val cleanStatus = statusMessage.trim().ifBlank { "🔒 Storing chats strictly on this device" }
             val cleanAvatarSeed = avatarSeed.trim().ifBlank { uid }
-            if (currentUserId == uid && transitListener != null) {
+
+            if (isSuperAdmin) {
+                if (currentUserId == uid && isCurrentUserSuperAdmin && adminUsersListener != null) {
+                    return@launch
+                }
+                detachListeners()
+                isCurrentUserSuperAdmin = true
+                currentUserId = uid
+                currentUserName = name
+                currentUserHandle = phoneOrHandle
+                currentUserEmail = cleanEmail
+                currentUserPhone = cleanPhone
+                currentUserStatus = cleanStatus
+                currentUserAvatarSeed = cleanAvatarSeed
+                startSuperAdminObservers()
+                return@launch
+            }
+
+            if (currentUserId == uid && !isCurrentUserSuperAdmin && transitListener != null) {
                 currentUserName = name
                 currentUserHandle = phoneOrHandle
                 currentUserEmail = cleanEmail
@@ -159,10 +222,12 @@ class FirebaseRelayManager(
                 currentUserStatus = cleanStatus
                 currentUserAvatarSeed = cleanAvatarSeed
                 publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone, cleanStatus, cleanAvatarSeed)
+                logUserActivity("PROFILE_UPDATED", "Updated profile ($name)")
                 return@launch
             }
 
             detachListeners()
+            isCurrentUserSuperAdmin = false
             currentUserId = uid
             currentUserName = name
             currentUserHandle = phoneOrHandle
@@ -176,17 +241,20 @@ class FirebaseRelayManager(
             listenForTransitMessages()
             listenForLiveText()
             listenForIncomingCalls()
+            logUserActivity("SIGNED_IN", "Started ZeroTrace session")
         }
     }
 
     fun onUserSignedOut() {
-        if (currentUserId.isNotEmpty()) {
+        if (currentUserId.isNotEmpty() && !isCurrentUserSuperAdmin) {
+            logUserActivity("SIGNED_OUT", "Signed out of ZeroTrace")
             try {
                 presenceRef?.child(currentUserId)?.child("online")?.setValue(false)
                 presenceRef?.child(currentUserId)?.child("lastSeen")?.setValue(System.currentTimeMillis())
             } catch (_: Exception) {}
         }
         detachListeners()
+        isCurrentUserSuperAdmin = false
         currentUserId = ""
         currentUserEmail = ""
         currentUserPhone = ""
@@ -213,6 +281,7 @@ class FirebaseRelayManager(
         try {
             liveRef?.child(uid)?.removeValue()?.await()
         } catch (_: Exception) {}
+        isCurrentUserSuperAdmin = false
         currentUserId = ""
         currentUserEmail = ""
         currentUserPhone = ""
@@ -228,12 +297,187 @@ class FirebaseRelayManager(
             liveListener?.let { listener -> liveInboxRef?.removeEventListener(listener) }
             callsListener?.let { listener -> callsQueryRef?.removeEventListener(listener) }
             connectedListener?.let { listener -> database?.getReference(".info/connected")?.removeEventListener(listener) }
+            adminUsersListener?.let { listener -> usersRef?.removeEventListener(listener) }
+            adminPresenceListener?.let { listener -> presenceRef?.removeEventListener(listener) }
+            adminActivityListener?.let { listener -> adminActivityQuery?.removeEventListener(listener) }
         } catch (_: Exception) {}
         transitListener = null
         liveListener = null
         liveInboxRef = null
         callsListener = null
         connectedListener = null
+        adminUsersListener = null
+        adminPresenceListener = null
+        adminActivityListener = null
+        adminActivityQuery = null
+        cachedUsersSnapshot = null
+        cachedPresenceSnapshot = null
+        _adminUsers.value = emptyList()
+        _adminActivity.value = emptyList()
+        _adminDashboardError.value = null
+    }
+
+    private fun startSuperAdminObservers() {
+        if (!isCurrentUserSuperAdmin) return
+        _adminDashboardError.value = null
+
+        val connectedRef = database?.getReference(".info/connected")
+        if (connectedRef != null) {
+            val cListener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val connected = snapshot.getValue(Boolean::class.java) ?: false
+                    _connectionStatus.value = if (connected) {
+                        FirebaseConnectionStatus.CONNECTED
+                    } else {
+                        FirebaseConnectionStatus.CONNECTING
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    _connectionStatus.value = FirebaseConnectionStatus.OFFLINE_STANDBY
+                }
+            }
+            connectedListener = cListener
+            connectedRef.addValueEventListener(cListener)
+        }
+
+        val uListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                cachedUsersSnapshot = snapshot
+                rebuildAdminUsersList()
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                _adminDashboardError.value = "Users read blocked: ${error.message}"
+            }
+        }
+        adminUsersListener = uListener
+        usersRef?.addValueEventListener(uListener)
+
+        val pListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                cachedPresenceSnapshot = snapshot
+                rebuildAdminUsersList()
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Admin presence observer error: ${error.message}")
+            }
+        }
+        adminPresenceListener = pListener
+        presenceRef?.addValueEventListener(pListener)
+
+        val query = activityRef?.orderByChild("timestamp")?.limitToLast(250)
+        adminActivityQuery = query
+        val aListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                _adminActivity.value = parseAdminActivitySnapshot(snapshot)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                _adminDashboardError.value = "Activity read blocked: ${error.message}"
+            }
+        }
+        adminActivityListener = aListener
+        query?.addValueEventListener(aListener)
+    }
+
+    fun refreshSuperAdminDashboard() {
+        if (!isCurrentUserSuperAdmin) return
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            _adminDashboardError.value = null
+            runCatching {
+                cachedUsersSnapshot = usersRef?.get()?.await()
+                cachedPresenceSnapshot = presenceRef?.get()?.await()
+                rebuildAdminUsersList()
+                val actSnap = activityRef?.orderByChild("timestamp")?.limitToLast(250)?.get()?.await()
+                if (actSnap != null) {
+                    _adminActivity.value = parseAdminActivitySnapshot(actSnap)
+                }
+            }.onFailure { err ->
+                _adminDashboardError.value = err.localizedMessage ?: "Failed to refresh Super Admin data."
+            }
+        }
+    }
+
+    private fun rebuildAdminUsersList() {
+        val usersSnap = cachedUsersSnapshot ?: return
+        val presenceSnap = cachedPresenceSnapshot
+        val list = mutableListOf<AdminRegisteredUser>()
+        for (child in usersSnap.children) {
+            val uid = child.child("uid").getValue(String::class.java) ?: child.key ?: continue
+            val pChild = presenceSnap?.child(uid)
+            val isOnline = pChild?.child("online")?.getValue(Boolean::class.java) ?: false
+            val lastSeen = pChild?.child("lastSeen")?.getValue(Long::class.java) ?: 0L
+            list.add(
+                AdminRegisteredUser(
+                    uid = uid,
+                    name = child.child("name").getValue(String::class.java).orEmpty().ifBlank { "ZeroTrace User" },
+                    email = child.child("email").getValue(String::class.java).orEmpty(),
+                    phoneNumber = child.child("phoneNumber").getValue(String::class.java).orEmpty(),
+                    connectId = child.child("connectId").getValue(String::class.java)
+                        ?: child.child("phoneOrHandle").getValue(String::class.java).orEmpty(),
+                    statusMessage = child.child("statusMessage").getValue(String::class.java).orEmpty(),
+                    avatarSeed = child.child("avatarSeed").getValue(String::class.java).orEmpty().ifBlank { uid },
+                    isOnline = isOnline,
+                    lastSeen = lastSeen
+                )
+            )
+        }
+        _adminUsers.value = list.sortedWith(
+            compareByDescending<AdminRegisteredUser> { it.isOnline }
+                .thenByDescending { it.lastSeen }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+
+    private fun parseAdminActivitySnapshot(snapshot: DataSnapshot): List<AdminActivityEvent> {
+        val events = mutableListOf<AdminActivityEvent>()
+        for (child in snapshot.children) {
+            val id = child.child("id").getValue(String::class.java) ?: child.key ?: continue
+            val uid = child.child("uid").getValue(String::class.java) ?: continue
+            val action = child.child("action").getValue(String::class.java) ?: "EVENT"
+            val timestamp = child.child("timestamp").getValue(Long::class.java) ?: 0L
+            events.add(
+                AdminActivityEvent(
+                    id = id,
+                    uid = uid,
+                    userName = child.child("userName").getValue(String::class.java).orEmpty().ifBlank { "ZeroTrace User" },
+                    userHandle = child.child("userHandle").getValue(String::class.java).orEmpty(),
+                    action = action,
+                    detail = child.child("detail").getValue(String::class.java).orEmpty(),
+                    timestamp = timestamp
+                )
+            )
+        }
+        return events.sortedByDescending { it.timestamp }
+    }
+
+    fun logUserActivity(action: String, detail: String = "") {
+        if (currentUserId.isBlank() || isCurrentUserSuperAdmin) return
+        scope.launch {
+            try {
+                if (!ensureDatabaseInitialized()) return@launch
+                val ref = activityRef?.push() ?: return@launch
+                val eventId = ref.key ?: UUID.randomUUID().toString()
+                val handle = currentUserEmail.ifBlank { currentUserPhone }
+                    .ifBlank { currentUserHandle }
+                    .ifBlank { currentUserId }
+                val payload = mapOf(
+                    "id" to eventId.take(80),
+                    "uid" to currentUserId,
+                    "userName" to currentUserName.ifBlank { "ZeroTrace User" }.take(120),
+                    "userHandle" to handle.take(160),
+                    "action" to action.take(40),
+                    "detail" to detail.take(240),
+                    "timestamp" to System.currentTimeMillis()
+                )
+                ref.setValue(payload)
+            } catch (e: Exception) {
+                Log.w(TAG, "Activity log skipped: ${e.message}")
+            }
+        }
     }
 
     private fun publishUserDirectoryEntry(
@@ -246,7 +490,7 @@ class FirebaseRelayManager(
         avatarSeed: String
     ) {
         try {
-            val cleanName = name.trim().ifBlank { "Connect User" }
+            val cleanName = name.trim().ifBlank { "ZeroTrace User" }
             val cleanEmail = email.trim().lowercase()
             val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
             val digits = cleanPhone.filter { it.isDigit() }
@@ -275,7 +519,7 @@ class FirebaseRelayManager(
     private fun snapshotToContact(child: DataSnapshot): Contact? {
         val uid = child.child("uid").getValue(String::class.java) ?: child.key ?: return null
         if (uid == currentUserId) return null
-        val name = child.child("name").getValue(String::class.java) ?: "Connect User"
+        val name = child.child("name").getValue(String::class.java) ?: "ZeroTrace User"
         val email = child.child("email").getValue(String::class.java).orEmpty().trim().lowercase()
         val phone = child.child("phoneNumber").getValue(String::class.java).orEmpty().trim()
         val rawHandle = child.child("phoneOrHandle").getValue(String::class.java).orEmpty().trim()
@@ -351,6 +595,7 @@ class FirebaseRelayManager(
             }
         }
 
+        logUserActivity("USER_SEARCH", "Directory lookup (${results.size} match)")
         return results.values.toList()
     }
 
@@ -420,6 +665,30 @@ class FirebaseRelayManager(
                                 return@launch
                             }
 
+                            if (typeStr == "RECEIPT_DELIVERED") {
+                                val deliveredIds = content.split(",")
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                if (deliveredIds.isNotEmpty()) {
+                                    repository.updateMessagesStatus(deliveredIds, MessageStatus.DELIVERED)
+                                }
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
+                            if (typeStr == "RECEIPT_READ") {
+                                val readIds = content.split(",")
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                val allowReadReceipts = !ConnectApp.isInitialized ||
+                                    ConnectApp.instance.chatPreferences.sendReadReceipts.value
+                                if (readIds.isNotEmpty() && allowReadReceipts) {
+                                    repository.updateMessagesStatus(readIds, MessageStatus.READ)
+                                }
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
                             if (id in revokedMessageIds) {
                                 snapshot.ref.removeValue()
                                 return@launch
@@ -459,7 +728,7 @@ class FirebaseRelayManager(
                                 val statusItem = StatusItem(
                                     id = id,
                                     ownerId = senderId,
-                                    ownerName = senderName?.takeIf { it.isNotBlank() } ?: senderHandle ?: "Connect User",
+                                    ownerName = senderName?.takeIf { it.isNotBlank() } ?: senderHandle ?: "ZeroTrace User",
                                     ownerHandle = senderHandle.orEmpty(),
                                     ownerAvatarSeed = senderId,
                                     mediaType = statusType,
@@ -499,8 +768,14 @@ class FirebaseRelayManager(
                             // 1. Write message & sender handle (email/mobile) to on-device local database
                             repository.receiveIncomingMessage(msg, senderName, senderHandle)
 
-                            // Trigger sound, lockscreen alert, and screen wake if not actively reading this chat
                             val resolvedConvId = repository.getConversationIdForContact(senderId) ?: convId
+
+                            // Acknowledge delivery to the sender immediately
+                            if (senderId != currentUserId && senderId != "unknown") {
+                                sendDeliveryReceipt(resolvedConvId, senderId, id)
+                            }
+
+                            // Trigger sound, lockscreen alert, and screen wake if not actively reading this chat
                             if (ConnectApp.isInitialized) {
                                 ConnectApp.instance.onIncomingMessageArrived(
                                     message = msg.copy(conversationId = resolvedConvId),
@@ -554,7 +829,7 @@ class FirebaseRelayManager(
                         if (text.isNotBlank() && (now - ts) < 120_000L) {
                             updated[senderId] = LiveTextDraft(
                                 senderId = senderId,
-                                senderName = child.child("senderName").getValue(String::class.java) ?: "Connect User",
+                                senderName = child.child("senderName").getValue(String::class.java) ?: "ZeroTrace User",
                                 conversationId = child.child("conversationId").getValue(String::class.java) ?: "conv_$senderId",
                                 text = text,
                                 timestamp = ts
@@ -576,7 +851,7 @@ class FirebaseRelayManager(
     }
 
     fun publishLiveText(recipientId: String, conversationId: String, text: String) {
-        if (recipientId == "c_sarah" || recipientId == "c_connect_team" || recipientId == "c_alex") {
+        if (isDemoContact(recipientId)) {
             return
         }
         scope.launch {
@@ -589,7 +864,7 @@ class FirebaseRelayManager(
                 } else {
                     val payload = mapOf(
                         "senderId" to currentUserId,
-                        "senderName" to currentUserName.ifBlank { "Connect User" },
+                        "senderName" to currentUserName.ifBlank { "ZeroTrace User" },
                         "conversationId" to conversationId,
                         "text" to text.take(4000),
                         "timestamp" to System.currentTimeMillis()
@@ -604,7 +879,7 @@ class FirebaseRelayManager(
     }
 
     fun clearLiveText(recipientId: String) {
-        if (recipientId == "c_sarah" || recipientId == "c_connect_team" || recipientId == "c_alex") {
+        if (isDemoContact(recipientId)) {
             return
         }
         scope.launch {
@@ -615,13 +890,26 @@ class FirebaseRelayManager(
         }
     }
 
+    private fun isDemoContact(contactId: String): Boolean =
+        contactId == "c_sarah" || contactId == "c_connect_team" || contactId == "c_alex"
+
     private fun errorMessage(e: Exception): String = e.message ?: "unknown"
 
     fun sendTransitMessage(message: Message, recipientId: String) {
         scope.launch {
             try {
-                // For built-in local demo contacts, keep smart local auto-reply
-                if (recipientId == "c_sarah" || recipientId == "c_connect_team" || recipientId == "c_alex") {
+                // For built-in local demo contacts, simulate SENT -> DELIVERED -> READ + smart auto-reply
+                if (isDemoContact(recipientId)) {
+                    kotlinx.coroutines.delay(250)
+                    repository.updateMessagesStatus(listOf(message.id), MessageStatus.SENT)
+                    kotlinx.coroutines.delay(450)
+                    repository.updateMessagesStatus(listOf(message.id), MessageStatus.DELIVERED)
+                    kotlinx.coroutines.delay(650)
+                    val allowRead = !ConnectApp.isInitialized ||
+                        ConnectApp.instance.chatPreferences.sendReadReceipts.value
+                    if (allowRead) {
+                        repository.updateMessagesStatus(listOf(message.id), MessageStatus.READ)
+                    }
                     simulateBotResponseIfApplicable(message)
                     return@launch
                 }
@@ -658,9 +946,77 @@ class FirebaseRelayManager(
                             }
                     }
                     ref.setValue(map).await()
+                    repository.updateMessagesStatus(listOf(message.id), MessageStatus.SENT)
+                    logUserActivity("MESSAGE_SENT", "Dispatched ${message.type.name} message")
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to relay via Firebase: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun sendDeliveryReceipt(conversationId: String, recipientId: String, messageId: String) {
+        if (recipientId.isBlank() || isDemoContact(recipientId) || recipientId == currentUserId) return
+        try {
+            ensureDatabaseInitialized()
+            val receiptId = "rcpt_deliv_$messageId"
+            val ref = transitRef?.child(recipientId)?.child(receiptId) ?: return
+            val sender = repository.getCurrentUser()
+            val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
+                .ifBlank { currentUserHandle }
+                .ifBlank { sender.phoneOrHandle }
+            val map = mapOf(
+                "id" to receiptId,
+                "conversationId" to conversationId,
+                "senderId" to (currentUserId.ifBlank { sender.id }),
+                "senderName" to sender.name,
+                "senderHandle" to senderHandle,
+                "receiverId" to recipientId,
+                "content" to messageId,
+                "type" to "RECEIPT_DELIVERED",
+                "timestamp" to System.currentTimeMillis()
+            )
+            ref.setValue(map).await()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to send delivery receipt: ${e.message}")
+        }
+    }
+
+    fun sendReadReceiptsForConversation(conversationId: String, peerId: String) {
+        scope.launch {
+            try {
+                val readIds = repository.markIncomingMessagesReadAndGetIds(conversationId, peerId)
+                if (readIds.isEmpty() || peerId.isBlank() || isDemoContact(peerId) || peerId == currentUserId) {
+                    return@launch
+                }
+                val allowSend = !ConnectApp.isInitialized ||
+                    ConnectApp.instance.chatPreferences.sendReadReceipts.value
+                if (!allowSend) return@launch
+
+                ensureDatabaseInitialized()
+                val sender = repository.getCurrentUser()
+                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
+                    .ifBlank { currentUserHandle }
+                    .ifBlank { sender.phoneOrHandle }
+
+                readIds.chunked(150).forEach { chunk ->
+                    val receiptId = "rcpt_read_${UUID.randomUUID()}"
+                    val ref = transitRef?.child(peerId)?.child(receiptId) ?: return@forEach
+                    val map = mapOf(
+                        "id" to receiptId,
+                        "conversationId" to conversationId,
+                        "senderId" to (currentUserId.ifBlank { sender.id }),
+                        "senderName" to sender.name,
+                        "senderHandle" to senderHandle,
+                        "receiverId" to peerId,
+                        "content" to chunk.joinToString(","),
+                        "type" to "RECEIPT_READ",
+                        "timestamp" to System.currentTimeMillis()
+                    )
+                    runCatching { ref.setValue(map).await() }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to send read receipt: ${e.message}")
             }
         }
     }
@@ -757,6 +1113,7 @@ class FirebaseRelayManager(
                     }
                     runCatching { ref.setValue(map).await() }
                 }
+                logUserActivity("STATUS_POSTED", "Shared ${status.mediaType.name} status (${savedRecipients.size} contacts)")
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to publish status to saved contacts: ${e.message}")
             }
@@ -809,8 +1166,8 @@ class FirebaseRelayManager(
                 else ->
                     "Received! Notice this message was saved straight to your phone's SQLite storage with zero cloud retention."
             }
-            val senderName = if (message.receiverId == "c_sarah") "Sarah Jenkins" else "Connect Security Bot"
-            val senderHandle = if (message.receiverId == "c_sarah") "+1 555-0142" else "connect.system"
+            val senderName = if (message.receiverId == "c_sarah") "Sarah Jenkins" else "ZeroTrace Security Bot"
+            val senderHandle = if (message.receiverId == "c_sarah") "+1 555-0142" else "zerotrace.system"
             val reply = Message(
                 id = UUID.randomUUID().toString(),
                 conversationId = message.conversationId,

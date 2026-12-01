@@ -15,22 +15,21 @@ import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.LocalMediaManager
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.firebase.FirebaseException
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthOptions
-import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.database.FirebaseDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
-import java.util.concurrent.TimeUnit
 
 sealed interface AuthState {
     data object Loading : AuthState
@@ -42,16 +41,16 @@ sealed interface AuthState {
         val email: String?,
         val statusMessage: String = "🔒 Storing chats strictly on this device",
         val avatarSeed: String = uid,
-        val avatarPhotoPath: String? = null
+        val avatarPhotoPath: String? = null,
+        val isSuperAdmin: Boolean = false
     ) : AuthState
 }
 
-sealed interface PhoneOtpState {
-    data object Idle : PhoneOtpState
-    data object SendingCode : PhoneOtpState
-    data class CodeSent(val phoneNumber: String, val verificationId: String) : PhoneOtpState
-    data object Verifying : PhoneOtpState
-    data class Error(val message: String) : PhoneOtpState
+sealed interface EmailAuthState {
+    data object Idle : EmailAuthState
+    data object Loading : EmailAuthState
+    data class Info(val message: String) : EmailAuthState
+    data class Error(val message: String) : EmailAuthState
 }
 
 sealed interface GoogleAuthState {
@@ -73,23 +72,23 @@ class AuthManager(
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
     val authState = _authState.asStateFlow()
 
-    private val _phoneOtpState = MutableStateFlow<PhoneOtpState>(PhoneOtpState.Idle)
-    val phoneOtpState = _phoneOtpState.asStateFlow()
+    private val _emailAuthState = MutableStateFlow<EmailAuthState>(EmailAuthState.Idle)
+    val emailAuthState = _emailAuthState.asStateFlow()
 
     private val _googleAuthState = MutableStateFlow<GoogleAuthState>(GoogleAuthState.Idle)
     val googleAuthState = _googleAuthState.asStateFlow()
 
-    private var currentVerificationId: String? = null
-    private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
-    private var lastPhoneNumber: String = ""
+    @Volatile
+    private var isEmailSignUpInProgress = false
 
     private val prefs by lazy {
         context.getSharedPreferences("connect_profile_prefs", Context.MODE_PRIVATE)
     }
 
-    private var onAuthenticatedCallback: ((uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String) -> Unit)? = null
+    private var onAuthenticatedCallback: ((uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String, isSuperAdmin: Boolean) -> Unit)? = null
 
     private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        if (isEmailSignUpInProgress) return@AuthStateListener
         val user = firebaseAuth.currentUser
         if (user != null) {
             handleSignedInUser(user)
@@ -98,7 +97,7 @@ class AuthManager(
         }
     }
 
-    fun initialize(onAuthenticated: (uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String) -> Unit) {
+    fun initialize(onAuthenticated: (uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String, isSuperAdmin: Boolean) -> Unit) {
         onAuthenticatedCallback = onAuthenticated
         try {
             auth.addAuthStateListener(authListener)
@@ -111,6 +110,134 @@ class AuthManager(
         } catch (e: Throwable) {
             Log.e(TAG, "FirebaseAuth initialization error", e)
             _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    private fun getDatabase(): FirebaseDatabase {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val app = FirebaseApp.getInstance()
+        val configuredUrl = app.options.databaseUrl?.takeIf { it.isNotBlank() }
+            ?: "https://connect-cd680-default-rtdb.asia-southeast1.firebasedatabase.app"
+        return FirebaseDatabase.getInstance(app, configuredUrl)
+    }
+
+    private suspend fun isUidLockedSuperAdmin(uid: String): Boolean {
+        return runCatching {
+            val snap = getDatabase().getReference("system/superAdmin").get().await()
+            val storedUid = snap.child("uid").getValue(String::class.java)
+            val locked = snap.child("locked").getValue(Boolean::class.java) ?: false
+            locked && storedUid == uid
+        }.getOrElse { false }
+    }
+
+    fun clearEmailAuthMessage() {
+        _emailAuthState.value = EmailAuthState.Idle
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        val cleanEmail = email.trim().lowercase()
+        if (!cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
+            _emailAuthState.value = EmailAuthState.Error("Enter a valid email address.")
+            return
+        }
+        if (password.isBlank()) {
+            _emailAuthState.value = EmailAuthState.Error("Enter your password.")
+            return
+        }
+
+        _emailAuthState.value = EmailAuthState.Loading
+        scope.launch {
+            try {
+                auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                _emailAuthState.value = EmailAuthState.Idle
+            } catch (e: FirebaseAuthException) {
+                val msg = when (e.errorCode) {
+                    "ERROR_OPERATION_NOT_ALLOWED" ->
+                        "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
+                    "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND" ->
+                        "Invalid email or password."
+                    else -> e.localizedMessage ?: "Email sign-in failed."
+                }
+                _emailAuthState.value = EmailAuthState.Error(msg)
+            } catch (e: Exception) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    e.localizedMessage ?: "Email sign-in failed."
+                )
+            }
+        }
+    }
+
+    fun signUpWithEmail(displayName: String, email: String, password: String) {
+        val cleanName = displayName.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.isBlank()) {
+            _emailAuthState.value = EmailAuthState.Error("Enter your display name.")
+            return
+        }
+        if (!cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
+            _emailAuthState.value = EmailAuthState.Error("Enter a valid email address.")
+            return
+        }
+        if (password.length < 6) {
+            _emailAuthState.value = EmailAuthState.Error("Password must be at least 6 characters.")
+            return
+        }
+
+        _emailAuthState.value = EmailAuthState.Loading
+        scope.launch {
+            isEmailSignUpInProgress = true
+            try {
+                val result = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                val user = result.user ?: throw IllegalStateException("Account creation failed.")
+                prefs.edit().putString("name_${user.uid}", cleanName).apply()
+                runCatching {
+                    val profileUpdate = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(profileUpdate).await()
+                }
+                _emailAuthState.value = EmailAuthState.Idle
+                isEmailSignUpInProgress = false
+                handleSignedInUser(user)
+            } catch (_: FirebaseAuthUserCollisionException) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    "An account with this email already exists. Please Sign In instead."
+                )
+            } catch (e: FirebaseAuthException) {
+                val msg = if (e.errorCode == "ERROR_OPERATION_NOT_ALLOWED") {
+                    "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
+                } else {
+                    e.localizedMessage ?: "Account creation failed."
+                }
+                _emailAuthState.value = EmailAuthState.Error(msg)
+            } catch (e: Exception) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    e.localizedMessage ?: "Account creation failed."
+                )
+            } finally {
+                isEmailSignUpInProgress = false
+            }
+        }
+    }
+
+    fun sendPasswordReset(email: String) {
+        val cleanEmail = email.trim().lowercase()
+        if (!cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
+            _emailAuthState.value = EmailAuthState.Error("Enter your email address first to reset your password.")
+            return
+        }
+        _emailAuthState.value = EmailAuthState.Loading
+        scope.launch {
+            try {
+                auth.sendPasswordResetEmail(cleanEmail).await()
+                _emailAuthState.value = EmailAuthState.Info("Password reset email sent to $cleanEmail.")
+            } catch (e: Exception) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    e.localizedMessage ?: "Failed to send password reset email."
+                )
+            }
         }
     }
 
@@ -134,120 +261,46 @@ class AuthManager(
             user.displayName?.takeIf { it.isNotBlank() }
                 ?: resolvedPhone.takeIf { it.isNotBlank() }
                 ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }
-                ?: "Connect User"
+                ?: "ZeroTrace User"
         }
         val statusMessage = savedStatus.ifBlank { "🔒 Storing chats strictly on this device" }
         val avatarSeed = savedAvatarSeed.ifBlank { user.uid }
 
         scope.launch {
-            repository.syncSignedInUser(
-                uid = user.uid,
-                name = name,
-                phoneOrHandle = handle,
-                email = resolvedEmail,
-                phoneNumber = resolvedPhone,
-                statusMessage = statusMessage,
-                avatarSeed = avatarSeed
+            val isSuperAdmin = isUidLockedSuperAdmin(user.uid)
+            val effectiveName = if (isSuperAdmin) savedName.ifBlank { user.displayName?.ifBlank { "Super Admin" } ?: "Super Admin" } else name
+            if (!isSuperAdmin) {
+                repository.syncSignedInUser(
+                    uid = user.uid,
+                    name = effectiveName,
+                    phoneOrHandle = handle,
+                    email = resolvedEmail,
+                    phoneNumber = resolvedPhone,
+                    statusMessage = statusMessage,
+                    avatarSeed = avatarSeed
+                )
+            }
+            onAuthenticatedCallback?.invoke(
+                user.uid,
+                effectiveName,
+                handle,
+                resolvedEmail,
+                resolvedPhone,
+                statusMessage,
+                avatarSeed,
+                isSuperAdmin
             )
-            onAuthenticatedCallback?.invoke(user.uid, name, handle, resolvedEmail, resolvedPhone, statusMessage, avatarSeed)
             _authState.value = AuthState.Authenticated(
                 uid = user.uid,
-                displayName = name,
+                displayName = effectiveName,
                 phoneNumber = resolvedPhone.takeIf { it.isNotBlank() },
                 email = resolvedEmail.takeIf { it.isNotBlank() },
                 statusMessage = statusMessage,
                 avatarSeed = avatarSeed,
-                avatarPhotoPath = savedAvatarPhoto
+                avatarPhotoPath = savedAvatarPhoto,
+                isSuperAdmin = isSuperAdmin
             )
         }
-    }
-
-    // --- Phone OTP Authentication ---
-
-    fun sendOtp(activity: Activity, phoneNumber: String, isResend: Boolean = false) {
-        val normalized = phoneNumber.trim()
-        if (!normalized.startsWith("+") || normalized.length < 8) {
-            _phoneOtpState.value = PhoneOtpState.Error("Enter phone number with country code (e.g. +919876543210)")
-            return
-        }
-
-        lastPhoneNumber = normalized
-        _phoneOtpState.value = PhoneOtpState.SendingCode
-
-        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                Log.d(TAG, "Phone auto-verification completed")
-                _phoneOtpState.value = PhoneOtpState.Verifying
-                signInWithPhoneCredential(credential)
-            }
-
-            override fun onVerificationFailed(e: FirebaseException) {
-                Log.w(TAG, "Phone verification failed", e)
-                _phoneOtpState.value = PhoneOtpState.Error(
-                    e.localizedMessage ?: "Verification failed. Ensure Phone Auth is enabled in Firebase Console."
-                )
-            }
-
-            override fun onCodeSent(
-                verificationId: String,
-                token: PhoneAuthProvider.ForceResendingToken
-            ) {
-                Log.d(TAG, "OTP code sent to $normalized")
-                currentVerificationId = verificationId
-                resendToken = token
-                _phoneOtpState.value = PhoneOtpState.CodeSent(
-                    phoneNumber = normalized,
-                    verificationId = verificationId
-                )
-            }
-        }
-
-        val builder = PhoneAuthOptions.newBuilder(auth)
-            .setPhoneNumber(normalized)
-            .setTimeout(60L, TimeUnit.SECONDS)
-            .setActivity(activity)
-            .setCallbacks(callbacks)
-
-        if (isResend && resendToken != null) {
-            builder.setForceResendingToken(resendToken!!)
-        }
-
-        PhoneAuthProvider.verifyPhoneNumber(builder.build())
-    }
-
-    fun verifyOtpCode(otpCode: String) {
-        val verId = currentVerificationId
-        val code = otpCode.trim()
-        if (verId.isNullOrEmpty()) {
-            _phoneOtpState.value = PhoneOtpState.Error("Session expired. Please request a new OTP.")
-            return
-        }
-        if (code.length != 6) {
-            _phoneOtpState.value = PhoneOtpState.Error("Please enter the 6-digit OTP code.")
-            return
-        }
-
-        _phoneOtpState.value = PhoneOtpState.Verifying
-        val credential = PhoneAuthProvider.getCredential(verId, code)
-        signInWithPhoneCredential(credential)
-    }
-
-    private fun signInWithPhoneCredential(credential: PhoneAuthCredential) {
-        scope.launch {
-            try {
-                auth.signInWithCredential(credential).await()
-                _phoneOtpState.value = PhoneOtpState.Idle
-            } catch (e: Exception) {
-                Log.w(TAG, "OTP sign-in failed", e)
-                _phoneOtpState.value = PhoneOtpState.Error(
-                    e.localizedMessage ?: "Invalid OTP code. Please try again."
-                )
-            }
-        }
-    }
-
-    fun resetPhoneOtpState() {
-        _phoneOtpState.value = PhoneOtpState.Idle
     }
 
     // --- Google Sign-In (Credential Manager + Firebase Auth) ---
@@ -442,7 +495,7 @@ class AuthManager(
             } catch (e: Exception) {
                 Log.w(TAG, "Sign out warning", e)
             }
-            _phoneOtpState.value = PhoneOtpState.Idle
+            _emailAuthState.value = EmailAuthState.Idle
             _googleAuthState.value = GoogleAuthState.Idle
             _authState.value = AuthState.Unauthenticated
         }
@@ -482,7 +535,7 @@ class AuthManager(
                     credentialManager.clearCredentialState(ClearCredentialStateRequest())
                 } catch (_: Exception) {}
 
-                _phoneOtpState.value = PhoneOtpState.Idle
+                _emailAuthState.value = EmailAuthState.Idle
                 _googleAuthState.value = GoogleAuthState.Idle
                 _authState.value = AuthState.Unauthenticated
                 kotlinx.coroutines.withContext(Dispatchers.Main) {

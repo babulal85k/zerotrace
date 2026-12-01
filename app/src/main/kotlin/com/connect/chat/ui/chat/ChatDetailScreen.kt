@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Videocam
@@ -209,7 +210,7 @@ fun ChatDetailScreen(
     val isArchived = conversation?.isArchived ?: false
     val isLocked = conversation?.isLocked ?: false
     val isPinned = conversation?.isPinned ?: false
-    val contactHandle = contact?.phoneOrHandle?.takeIf { it.isNotBlank() && it != contactId } ?: "Connect User"
+    val contactHandle = contact?.phoneOrHandle?.takeIf { it.isNotBlank() && it != contactId } ?: "ZeroTrace User"
 
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -528,8 +529,15 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(conversationId) {
+    val hasUnreadIncoming = remember(messages, contactId) {
+        messages.any { it.senderId == contactId && it.status != MessageStatus.READ }
+    }
+
+    LaunchedEffect(conversationId, messages.size, hasUnreadIncoming) {
         repository.markConversationRead(conversationId)
+        if (hasUnreadIncoming) {
+            relayManager.sendReadReceiptsForConversation(conversationId, contactId)
+        }
     }
 
     LaunchedEffect(inputText, isRealtimeMode, isContactSaved) {
@@ -698,7 +706,7 @@ fun ChatDetailScreen(
         AlertDialog(
             onDismissRequest = { showDeleteContactConfirm = false },
             title = { Text("Delete Contact ID & Chat?") },
-            text = { Text("Remove $contactName's saved Connect ID ($contactHandle) and delete all messages from this device?") },
+            text = { Text("Remove $contactName's saved ZeroTrace ID ($contactHandle) and delete all messages from this device?") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -750,6 +758,32 @@ fun ChatDetailScreen(
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (isOutgoingTarget && targetMsg.type != MessageType.SYSTEM) {
+                    val (statusIcon, statusTint, statusLabel) = when (targetMsg.status) {
+                        MessageStatus.SENDING -> Triple(Icons.Default.Schedule, ConnectCheckmarkGray, "Sending...")
+                        MessageStatus.SENT -> Triple(Icons.Default.Done, ConnectCheckmarkGray, "Sent")
+                        MessageStatus.DELIVERED -> Triple(Icons.Default.DoneAll, ConnectCheckmarkGray, "Delivered")
+                        MessageStatus.READ -> Triple(Icons.Default.DoneAll, ConnectCheckmarkBlue, "Read")
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = statusLabel,
+                            tint = statusTint,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Status: $statusLabel",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (targetMsg.status == MessageStatus.READ) ConnectCheckmarkBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                 // Copy text
@@ -773,10 +807,10 @@ fun ChatDetailScreen(
                         icon = Icons.Default.Download,
                         label = "Save to Device",
                         subtitle = when (targetMsg.type) {
-                            MessageType.IMAGE -> "Export photo to Pictures/Connect"
-                            MessageType.VIDEO -> "Export video to Movies/Connect"
-                            MessageType.AUDIO -> "Export audio to Music/Connect"
-                            else -> "Save file to Downloads/Connect"
+                            MessageType.IMAGE -> "Export photo to Pictures/ZeroTrace"
+                            MessageType.VIDEO -> "Export video to Movies/ZeroTrace"
+                            MessageType.AUDIO -> "Export audio to Music/ZeroTrace"
+                            else -> "Save file to Downloads/ZeroTrace"
                         },
                         tint = ConnectTeal,
                         onClick = {
@@ -819,7 +853,7 @@ fun ChatDetailScreen(
                     MessageOptionRow(
                         icon = Icons.Default.Download,
                         label = "Save Text (.txt)",
-                        subtitle = "Save message note to Downloads/Connect",
+                        subtitle = "Save message note to Downloads/ZeroTrace",
                         tint = ConnectTeal,
                         onClick = {
                             selectedMessageForOptions = null
@@ -1409,7 +1443,7 @@ fun ChatDetailScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Save $contactName's Connect ID",
+                                text = "Save $contactName's ZeroTrace ID",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -2111,7 +2145,15 @@ fun MessageBubbleItem(
                     if (isOutgoing) {
                         Spacer(modifier = Modifier.width(4.dp))
                         when (message.status) {
-                            MessageStatus.SENDING, MessageStatus.SENT -> {
+                            MessageStatus.SENDING -> {
+                                Icon(
+                                    Icons.Default.Schedule,
+                                    contentDescription = "Sending",
+                                    tint = ConnectCheckmarkGray.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            MessageStatus.SENT -> {
                                 Icon(
                                     Icons.Default.Done,
                                     contentDescription = "Sent",

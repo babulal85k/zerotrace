@@ -31,6 +31,7 @@ import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.firebase.IncomingCallEvent
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.service.ConnectBackgroundService
+import com.connect.chat.ui.admin.SuperAdminScreen
 import com.connect.chat.ui.auth.AuthScreen
 import com.connect.chat.ui.call.AudioCallScreen
 import com.connect.chat.ui.call.VideoCallScreen
@@ -52,7 +53,7 @@ fun MainNavigation() {
   val pendingNavTarget by app.pendingNavTarget.collectAsStateWithLifecycle()
   val scope = rememberCoroutineScope()
 
-  when (authState) {
+  when (val currentAuth = authState) {
     AuthState.Loading -> {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(color = ConnectTeal)
@@ -62,6 +63,14 @@ fun MainNavigation() {
       AuthScreen()
     }
     is AuthState.Authenticated -> {
+      if (currentAuth.isSuperAdmin) {
+        SuperAdminScreen(
+          adminEmail = currentAuth.email.orEmpty(),
+          adminName = currentAuth.displayName,
+          adminUid = currentAuth.uid
+        )
+        return
+      }
       var hasRequestedNotifPerm by rememberSaveable { mutableStateOf(false) }
       val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()

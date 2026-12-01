@@ -68,7 +68,7 @@ data class User(
     val phoneOrHandle: String,
     val email: String? = null,
     val phoneNumber: String? = null,
-    val statusMessage: String = "Hey there! I am using Connect (Device-Only Storage).",
+    val statusMessage: String = "Hey there! I am using ZeroTrace (Device-Only Storage).",
     val avatarSeed: String = "me",
     val isOnline: Boolean = true
 )

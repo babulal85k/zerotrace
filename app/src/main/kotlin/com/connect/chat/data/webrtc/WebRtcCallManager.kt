@@ -243,7 +243,7 @@ class WebRtcCallManager(
                 val callData = mapOf(
                     "callId" to callId,
                     "callerId" to callerUid,
-                    "callerName" to user.name.ifBlank { "Connect User" },
+                    "callerName" to user.name.ifBlank { "ZeroTrace User" },
                     "callerHandle" to user.phoneOrHandle.ifBlank { callerUid },
                     "calleeId" to contactId,
                     "callType" to callType.name,
@@ -254,6 +254,7 @@ class WebRtcCallManager(
                 withContext(Dispatchers.IO) {
                     callsRef.child(callId).setValue(callData).await()
                 }
+                relayManager.logUserActivity("CALL_STARTED", "Started ${callType.name} call")
 
                 // If user cancelled while waiting for Firebase write, clean up and exit
                 if (_currentCall.value?.callId != callId) {

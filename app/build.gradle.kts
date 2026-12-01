@@ -9,7 +9,7 @@ android {
   namespace = "com.connect.chat"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.connect.messenger"
+    applicationId = "com.zerotrace.chat"
     minSdk = 26
     targetSdk = 36
     versionCode = 2

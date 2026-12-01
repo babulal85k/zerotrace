@@ -63,7 +63,7 @@ class ConnectNotificationManager(private val context: Context) {
             "Background Connection",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps Connect ready for real-time messages and incoming calls in the background."
+            description = "Keeps ZeroTrace ready for real-time messages and incoming calls in the background."
             setShowBadge(false)
             enableSound(false)
             enableVibration(false)
@@ -138,7 +138,7 @@ class ConnectNotificationManager(private val context: Context) {
 
         return NotificationCompat.Builder(context, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Connect Active")
+            .setContentTitle("ZeroTrace Active")
             .setContentText("Ready for background calls & realtime chats")
             .setOngoing(true)
             .setSilent(true)
@@ -158,7 +158,7 @@ class ConnectNotificationManager(private val context: Context) {
     ) {
         val displayTitle = senderName.takeIf { it.isNotBlank() }
             ?: senderHandle?.takeIf { it.isNotBlank() }
-            ?: "Connect User"
+            ?: "ZeroTrace User"
 
         val formattedContent = formatMessagePreview(message)
 
@@ -244,6 +244,7 @@ class ConnectNotificationManager(private val context: Context) {
         val markReadIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_MARK_READ
             putExtra(EXTRA_CONVERSATION_ID, message.conversationId)
+            putExtra(EXTRA_CONTACT_ID, message.senderId)
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)
         }
         val markReadPendingIntent = PendingIntent.getBroadcast(
@@ -255,7 +256,7 @@ class ConnectNotificationManager(private val context: Context) {
 
         val publicFallbackNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Connect")
+            .setContentTitle("ZeroTrace")
             .setContentText("New encrypted message received")
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -400,15 +401,15 @@ class ConnectNotificationManager(private val context: Context) {
         )
 
         val callerPerson = Person.Builder()
-            .setName(call.callerName.ifBlank { "Connect Caller" })
+            .setName(call.callerName.ifBlank { "ZeroTrace Caller" })
             .setKey(call.callerId)
             .setImportant(true)
             .build()
 
         val callSubtitle = if (call.callType == CallType.VIDEO) {
-            "Incoming Connect Video Call"
+            "Incoming ZeroTrace Video Call"
         } else {
-            "Incoming Connect Audio Call"
+            "Incoming ZeroTrace Audio Call"
         }
 
         val callStyle = NotificationCompat.CallStyle.forIncomingCall(
@@ -419,7 +420,7 @@ class ConnectNotificationManager(private val context: Context) {
 
         return NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(call.callerName.ifBlank { "Connect Caller" })
+            .setContentTitle(call.callerName.ifBlank { "ZeroTrace Caller" })
             .setContentText(callSubtitle)
             .setStyle(callStyle)
             .addPerson(callerPerson)
@@ -459,7 +460,7 @@ class ConnectNotificationManager(private val context: Context) {
         )
 
         val remotePerson = Person.Builder()
-            .setName(session.contactName.ifBlank { "Connect Call" })
+            .setName(session.contactName.ifBlank { "ZeroTrace Call" })
             .setKey(session.contactId)
             .setImportant(true)
             .build()
@@ -476,7 +477,7 @@ class ConnectNotificationManager(private val context: Context) {
 
         return NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(session.contactName.ifBlank { "Connect Call" })
+            .setContentTitle(session.contactName.ifBlank { "ZeroTrace Call" })
             .setContentText(statusLabel)
             .setStyle(callStyle)
             .addPerson(remotePerson)
@@ -595,7 +596,7 @@ class ConnectNotificationManager(private val context: Context) {
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
                     PowerManager.ACQUIRE_CAUSES_WAKEUP or
                     PowerManager.ON_AFTER_RELEASE,
-                "Connect:WakeAlert"
+                "ZeroTrace:WakeAlert"
             ).apply {
                 setReferenceCounted(false)
             }

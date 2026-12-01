@@ -33,12 +33,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
             ConnectNotificationManager.ACTION_MARK_READ -> {
                 val conversationId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONVERSATION_ID).orEmpty()
+                val contactId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_ID).orEmpty()
                 if (conversationId.isNotBlank()) {
                     app.notificationManager.cancelConversationNotification(conversationId)
                     val pendingResult = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
-                            app.repository.markConversationRead(conversationId)
+                            if (contactId.isNotBlank()) {
+                                app.firebaseRelay.sendReadReceiptsForConversation(conversationId, contactId)
+                            } else {
+                                app.repository.markConversationRead(conversationId)
+                            }
                         } finally {
                             pendingResult.finish()
                         }
@@ -56,12 +61,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val contactId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_ID).orEmpty()
                 val contactName = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_NAME)
                     .orEmpty()
-                    .ifBlank { "Connect User" }
+                    .ifBlank { "ZeroTrace User" }
 
                 if (replyText.isNotBlank() && conversationId.isNotBlank() && contactId.isNotBlank()) {
                     val pendingResult = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
+                            app.firebaseRelay.sendReadReceiptsForConversation(conversationId, contactId)
                             val sentMsg = app.repository.sendMessage(
                                 conversationId = conversationId,
                                 recipientId = contactId,

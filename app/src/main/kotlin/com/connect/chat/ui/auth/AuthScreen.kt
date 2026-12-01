@@ -3,7 +3,6 @@ package com.connect.chat.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,15 +25,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,13 +57,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
+import com.connect.chat.data.firebase.EmailAuthState
 import com.connect.chat.data.firebase.GoogleAuthState
-import com.connect.chat.data.firebase.PhoneOtpState
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectMissedRed
 import com.connect.chat.ui.theme.ConnectPrimaryGreen
@@ -80,12 +84,16 @@ fun AuthScreen() {
     val activity = remember(context) { context.findActivity() }
     val authManager = ConnectApp.instance.authManager
 
-    val phoneState by authManager.phoneOtpState.collectAsStateWithLifecycle()
+    val emailState by authManager.emailAuthState.collectAsStateWithLifecycle()
     val googleState by authManager.googleAuthState.collectAsStateWithLifecycle()
 
-    var countryCode by remember { mutableStateOf("+91") }
-    var phoneNumber by remember { mutableStateOf("") }
-    var otpCode by remember { mutableStateOf("") }
+    // Email & Password fields
+    var isCreateAccount by remember { mutableStateOf(false) }
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
 
     ConnectAmbientBackground(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -129,7 +137,7 @@ fun AuthScreen() {
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "Welcome to Connect",
+                text = "Welcome to ZeroTrace",
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground
@@ -161,7 +169,7 @@ fun AuthScreen() {
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             // Main Sign-In Card
             GlassCard(
@@ -175,202 +183,239 @@ fun AuthScreen() {
                         .padding(20.dp)
                 ) {
                     Text(
-                        text = "Sign in with Phone OTP",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Verify your mobile number via SMS to start chatting and calling.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                            text = if (isCreateAccount) "Create account with Email" else "Sign in with Email",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (isCreateAccount) {
+                                "Register a new ZeroTrace profile with your email and password."
+                            } else {
+                                "Enter your email and password to access ZeroTrace."
+                            },
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
-                    AnimatedContent(
-                        targetState = phoneState is PhoneOtpState.CodeSent || phoneState is PhoneOtpState.Verifying,
-                        label = "otpStep"
-                    ) { isOtpStep ->
-                        if (!isOtpStep) {
-                            Column {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = countryCode,
-                                        onValueChange = { if (it.length <= 5) countryCode = it },
-                                        label = { Text("Code") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = ConnectTeal,
-                                            focusedLabelColor = ConnectTeal
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.width(92.dp)
-                                    )
+                        if (isCreateAccount) {
+                            OutlinedTextField(
+                                value = displayName,
+                                onValueChange = { displayName = it },
+                                label = { Text("Display name") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Person, contentDescription = null, tint = ConnectTeal)
+                                },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = ConnectTeal,
+                                    focusedLabelColor = ConnectTeal
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
 
-                                    OutlinedTextField(
-                                        value = phoneNumber,
-                                        onValueChange = { input ->
-                                            phoneNumber = input.filter { it.isDigit() }
-                                        },
-                                        label = { Text("Phone number") },
-                                        placeholder = { Text("9876543210") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Phone, contentDescription = null, tint = ConnectTeal)
-                                        },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = ConnectTeal,
-                                            focusedLabelColor = ConnectTeal
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("Email address") },
+                            placeholder = { Text("you@example.com") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Email, contentDescription = null, tint = ConnectTeal)
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ConnectTeal,
+                                focusedLabelColor = ConnectTeal
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text(if (isCreateAccount) "Password (min 6 chars)" else "Password") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Lock, contentDescription = null, tint = ConnectTeal)
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                            },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ConnectTeal,
+                                focusedLabelColor = ConnectTeal
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                val isSending = phoneState is PhoneOtpState.SendingCode
-                                Button(
+                        if (isCreateAccount) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it },
+                                label = { Text("Confirm password") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Lock, contentDescription = null, tint = ConnectTeal)
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = ConnectTeal,
+                                    focusedLabelColor = ConnectTeal
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
                                     onClick = {
                                         authManager.clearGoogleAuthError()
-                                        val act = activity ?: return@Button
-                                        val cleanCode = if (countryCode.startsWith("+")) countryCode.trim() else "+${countryCode.trim()}"
-                                        authManager.sendOtp(act, "$cleanCode${phoneNumber.trim()}")
+                                        authManager.sendPasswordReset(email)
                                     },
-                                    enabled = !isSending && phoneNumber.isNotBlank() && activity != null,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = ConnectTeal,
-                                        contentColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
+                                    enabled = emailState !is EmailAuthState.Loading
                                 ) {
-                                    if (isSending) {
-                                        CircularProgressIndicator(
-                                            color = Color.White,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text("Sending OTP...", fontWeight = FontWeight.SemiBold)
-                                    } else {
-                                        Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Send OTP", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    }
-                                }
-                            }
-                        } else {
-                            val sentTo = (phoneState as? PhoneOtpState.CodeSent)?.phoneNumber
-                                ?: "$countryCode$phoneNumber"
-                            val isVerifying = phoneState is PhoneOtpState.Verifying
-
-                            Column {
-                                Text(
-                                    text = "Enter the 6-digit code sent to $sentTo",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = ConnectTeal
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-
-                                OutlinedTextField(
-                                    value = otpCode,
-                                    onValueChange = { input ->
-                                        val digits = input.filter { it.isDigit() }
-                                        if (digits.length <= 6) otpCode = digits
-                                    },
-                                    label = { Text("6-digit OTP") },
-                                    placeholder = { Text("123456") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = ConnectTeal,
-                                        focusedLabelColor = ConnectTeal
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                Button(
-                                    onClick = { authManager.verifyOtpCode(otpCode) },
-                                    enabled = !isVerifying && otpCode.length == 6,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = ConnectTeal,
-                                        contentColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
-                                ) {
-                                    if (isVerifying) {
-                                        CircularProgressIndicator(
-                                            color = Color.White,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text("Verifying...", fontWeight = FontWeight.SemiBold)
-                                    } else {
-                                        Text("Verify & Continue", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            otpCode = ""
-                                            authManager.resetPhoneOtpState()
-                                        }
-                                    ) {
-                                        Text("Change Number", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            activity?.let { authManager.sendOtp(it, sentTo, isResend = true) }
-                                        }
-                                    ) {
-                                        Text("Resend OTP", color = ConnectTeal)
-                                    }
+                                    Text("Forgot password?", fontSize = 12.sp, color = ConnectTeal)
                                 }
                             }
                         }
-                    }
 
-                    if (phoneState is PhoneOtpState.Error) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            color = ConnectMissedRed.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        if (isCreateAccount) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+
+                        val isEmailLoading = emailState is EmailAuthState.Loading
+                        val canSubmitEmail = if (isCreateAccount) {
+                            displayName.isNotBlank() &&
+                                email.isNotBlank() &&
+                                password.length >= 6 &&
+                                password == confirmPassword
+                        } else {
+                            email.isNotBlank() && password.isNotBlank()
+                        }
+
+                        Button(
+                            onClick = {
+                                authManager.clearGoogleAuthError()
+                                if (isCreateAccount) {
+                                    authManager.signUpWithEmail(displayName, email, password)
+                                } else {
+                                    authManager.signInWithEmail(email, password)
+                                }
+                            },
+                            enabled = !isEmailLoading && canSubmitEmail,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ConnectTeal,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                        ) {
+                            if (isEmailLoading) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = if (isCreateAccount) "Creating Account..." else "Signing In...",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isCreateAccount) "Create Account" else "Sign In",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = (phoneState as PhoneOtpState.Error).message,
-                                color = ConnectMissedRed,
+                                text = if (isCreateAccount) "Already have an account?" else "New to ZeroTrace?",
                                 fontSize = 12.sp,
-                                modifier = Modifier.padding(10.dp)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            TextButton(
+                                onClick = {
+                                    isCreateAccount = !isCreateAccount
+                                    authManager.clearEmailAuthMessage()
+                                }
+                            ) {
+                                Text(
+                                    text = if (isCreateAccount) "Sign In" else "Create Account",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ConnectTeal
+                                )
+                            }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                        if (emailState is EmailAuthState.Error) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                color = ConnectMissedRed.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = (emailState as EmailAuthState.Error).message,
+                                    color = ConnectMissedRed,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        } else if (emailState is EmailAuthState.Info) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                color = ConnectTeal.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = (emailState as EmailAuthState.Info).message,
+                                    color = ConnectTeal,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -385,7 +430,7 @@ fun AuthScreen() {
                         HorizontalDivider(modifier = Modifier.weight(1f))
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     // Google Sign-In Button
                     val isGoogleLoading = googleState is GoogleAuthState.Loading

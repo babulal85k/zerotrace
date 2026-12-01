@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -462,7 +463,7 @@ fun MainScreen(
                         val inviteMsg = repository.sendMessage(
                             conversationId = convId,
                             recipientId = savedContact.id,
-                            content = "👋 ${me.name} ($myId) saved your Connect ID. Save theirs to chat & video call!",
+                            content = "👋 ${me.name} ($myId) saved your ZeroTrace ID. Save theirs to chat & video call!",
                             type = MessageType.SYSTEM
                         )
                         relayManager.sendTransitMessage(inviteMsg, savedContact.id)
@@ -525,7 +526,7 @@ fun MainScreen(
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "Connect",
+                                    text = "ZeroTrace",
                                     fontSize = 23.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isDark) Color.White else ConnectPrimaryGreen
@@ -1054,10 +1055,19 @@ fun ConversationRowItem(
                         Spacer(modifier = Modifier.width(4.dp))
                     } else if (!conv.isLocked) {
                         when (conv.lastMessageStatus) {
-                            MessageStatus.SENT, MessageStatus.SENDING -> {
+                            MessageStatus.SENDING -> {
+                                Icon(
+                                    Icons.Default.Schedule,
+                                    contentDescription = "Sending",
+                                    tint = ConnectCheckmarkGray.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            MessageStatus.SENT -> {
                                 Icon(
                                     Icons.Default.Done,
-                                    contentDescription = null,
+                                    contentDescription = "Sent",
                                     tint = ConnectCheckmarkGray,
                                     modifier = Modifier.size(14.dp)
                                 )
@@ -1066,7 +1076,7 @@ fun ConversationRowItem(
                             MessageStatus.DELIVERED -> {
                                 Icon(
                                     Icons.Default.DoneAll,
-                                    contentDescription = null,
+                                    contentDescription = "Delivered",
                                     tint = ConnectCheckmarkGray,
                                     modifier = Modifier.size(14.dp)
                                 )
@@ -1075,7 +1085,7 @@ fun ConversationRowItem(
                             MessageStatus.READ -> {
                                 Icon(
                                     Icons.Default.DoneAll,
-                                    contentDescription = null,
+                                    contentDescription = "Read",
                                     tint = ConnectCheckmarkBlue,
                                     modifier = Modifier.size(14.dp)
                                 )
@@ -1283,7 +1293,7 @@ fun VaultTabContent(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Connect guarantees that your chat histories, attachments, contacts, and logs reside solely inside your smartphone's SQLite vault. Firebase is operated strictly as an ephemeral transit bus that deletes payloads the moment they reach your device.",
+                        text = "ZeroTrace guarantees that your chat histories, attachments, contacts, and logs reside solely inside your smartphone's SQLite vault. Firebase is operated strictly as an ephemeral transit bus that deletes payloads the moment they reach your device.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 18.sp
@@ -1451,7 +1461,7 @@ fun SettingsTabContent(
     onDeleteAccount: () -> Unit = {}
 ) {
     val authed = authState as? AuthState.Authenticated
-    val displayName = authed?.displayName ?: "Connect User"
+    val displayName = authed?.displayName ?: "ZeroTrace User"
     val statusMessage = authed?.statusMessage ?: "🔒 Storing chats strictly on this device"
     val userEmail = authed?.email.orEmpty()
     val userPhone = authed?.phoneNumber.orEmpty()
@@ -1482,6 +1492,8 @@ fun SettingsTabContent(
     val wakeOnMessage by (chatPreferences?.wakeScreenOnMessage?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(true) })
     val showLockscreenPreview by (chatPreferences?.showLockscreenPreview?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(true) })
+    val sendReadReceipts by (chatPreferences?.sendReadReceipts?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(true) })
 
     var hasNotifPerm by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
@@ -1662,7 +1674,7 @@ fun SettingsTabContent(
     if (showPrivacyPolicyDialog) {
         AlertDialog(
             onDismissRequest = { showPrivacyPolicyDialog = false },
-            title = { Text("Connect Privacy Policy", fontWeight = FontWeight.Bold) },
+            title = { Text("ZeroTrace Privacy Policy", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1674,7 +1686,7 @@ fun SettingsTabContent(
                         fontSize = 13.sp
                     )
                     Text(
-                        text = "• Full Control: Delete any chat, saved contact ID, local vault, or your Connect User ID anytime.",
+                        text = "• Full Control: Delete any chat, saved contact ID, local vault, or your ZeroTrace User ID anytime.",
                         fontSize = 13.sp
                     )
                 }
@@ -1735,7 +1747,7 @@ fun SettingsTabContent(
     if (showEditIdsDialog) {
         AlertDialog(
             onDismissRequest = { showEditIdsDialog = false },
-            title = { Text("Your Searchable Connect IDs") },
+            title = { Text("Your Searchable ZeroTrace IDs") },
             text = {
                 Column {
                     Text(
@@ -1785,7 +1797,7 @@ fun SettingsTabContent(
     if (showSetPinDialog && appLockManager != null) {
         PinEntryDialog(
             title = if (hasPinSet) "Change Lock PIN" else "Set Lock PIN",
-            subtitle = "Use this 4-6 digit PIN to lock individual chats and the Connect app.",
+            subtitle = "Use this 4-6 digit PIN to lock individual chats and the ZeroTrace app.",
             isSettingNewPin = true,
             appLockManager = appLockManager,
             onDismiss = {
@@ -1805,7 +1817,7 @@ fun SettingsTabContent(
     if (showDeleteAccountConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteAccountConfirm = false },
-            title = { Text("Delete Your Connect User ID?") },
+            title = { Text("Delete Your ZeroTrace User ID?") },
             text = {
                 Text("This permanently deletes your Firebase User ID, directory listing, and all local chats and call logs on this device.")
             },
@@ -1895,7 +1907,7 @@ fun SettingsTabContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Connect User IDs (Searchable)",
+                            text = "ZeroTrace User IDs (Searchable)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2033,25 +2045,46 @@ fun SettingsTabContent(
         if (chatPreferences != null) {
             item {
                 GlassCard(shape = RoundedCornerShape(20.dp)) {
-                    Row(
-                        modifier = Modifier.padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, tint = ConnectTeal)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "Real-Time Live Text (Default)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "Stream typed text live & auto-send without tapping Send",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = ConnectTeal)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = "Real-Time Live Text (Default)", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Stream typed text live & auto-send without tapping Send",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = defaultRealtimeText,
+                                onCheckedChange = { chatPreferences.setDefaultRealtimeText(it) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = ConnectTeal)
                             )
                         }
-                        Switch(
-                            checked = defaultRealtimeText,
-                            onCheckedChange = { chatPreferences.setDefaultRealtimeText(it) },
-                            colors = SwitchDefaults.colors(checkedTrackColor = ConnectTeal)
-                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HorizontalDivider()
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = ConnectCheckmarkBlue)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = "Read Receipts", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Send & show blue checkmarks when messages are read",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = sendReadReceipts,
+                                onCheckedChange = { chatPreferences.setSendReadReceipts(it) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = ConnectTeal)
+                            )
+                        }
                     }
                 }
             }
@@ -2275,9 +2308,9 @@ fun SettingsTabContent(
                         Text(text = "About & Developer", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    ArchitectureDetailRow("App Name", "Connect (Device-Only Messenger)")
+                    ArchitectureDetailRow("App Name", "ZeroTrace (Device-Only Messenger)")
                     ArchitectureDetailRow("Version", "1.12")
-                    ArchitectureDetailRow("Package", "com.connect.messenger")
+                    ArchitectureDetailRow("Package", "com.zerotrace.chat")
                     ArchitectureDetailRow("Developer", "Babu Lal Mandal")
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -2379,7 +2412,7 @@ fun SettingsTabContent(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Delete My Connect User ID",
+                    text = "Delete My ZeroTrace User ID",
                     color = ConnectMissedRed,
                     fontWeight = FontWeight.SemiBold
                 )

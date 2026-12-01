@@ -119,7 +119,7 @@ fun PinEntryDialog(
                         onClick = {
                             @Suppress("DEPRECATION")
                             val intent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                                "Unlock Connect Chat",
+                                "Unlock ZeroTrace Chat",
                                 "Confirm your screen lock or fingerprint"
                             )
                             if (intent != null) {
@@ -226,7 +226,7 @@ fun AppLockGateScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = "Connect Vault Locked",
+                    text = "ZeroTrace Vault Locked",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -284,7 +284,7 @@ fun AppLockGateScreen(
                         onClick = {
                             @Suppress("DEPRECATION")
                             val intent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                                "Unlock Connect",
+                                "Unlock ZeroTrace",
                                 "Confirm your device PIN, pattern, or fingerprint"
                             )
                             if (intent != null) {

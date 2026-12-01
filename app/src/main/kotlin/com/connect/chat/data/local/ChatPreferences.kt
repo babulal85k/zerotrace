@@ -17,6 +17,9 @@ class ChatPreferences(context: Context) {
     private val _showLockscreenPreview = MutableStateFlow(prefs.getBoolean(KEY_SHOW_LOCKSCREEN_PREVIEW, true))
     val showLockscreenPreview = _showLockscreenPreview.asStateFlow()
 
+    private val _sendReadReceipts = MutableStateFlow(prefs.getBoolean(KEY_SEND_READ_RECEIPTS, true))
+    val sendReadReceipts = _sendReadReceipts.asStateFlow()
+
     fun setDefaultRealtimeText(enabled: Boolean) {
         prefs.edit {
             putBoolean(KEY_DEFAULT_REALTIME_TEXT, enabled)
@@ -36,6 +39,13 @@ class ChatPreferences(context: Context) {
             putBoolean(KEY_SHOW_LOCKSCREEN_PREVIEW, enabled)
         }
         _showLockscreenPreview.value = enabled
+    }
+
+    fun setSendReadReceipts(enabled: Boolean) {
+        prefs.edit {
+            putBoolean(KEY_SEND_READ_RECEIPTS, enabled)
+        }
+        _sendReadReceipts.value = enabled
     }
 
     fun isRealtimeTextEnabled(conversationId: String): Boolean {
@@ -58,6 +68,7 @@ class ChatPreferences(context: Context) {
         _defaultRealtimeText.value = false
         _wakeScreenOnMessage.value = true
         _showLockscreenPreview.value = true
+        _sendReadReceipts.value = true
     }
 
     private fun chatKey(conversationId: String): String = "realtime_$conversationId"
@@ -66,5 +77,6 @@ class ChatPreferences(context: Context) {
         private const val KEY_DEFAULT_REALTIME_TEXT = "default_realtime_text"
         private const val KEY_WAKE_SCREEN_ON_MESSAGE = "wake_screen_on_message"
         private const val KEY_SHOW_LOCKSCREEN_PREVIEW = "show_lockscreen_preview"
+        private const val KEY_SEND_READ_RECEIPTS = "send_read_receipts"
     }
 }

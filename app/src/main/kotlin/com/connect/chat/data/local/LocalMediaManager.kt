@@ -811,23 +811,23 @@ object LocalMediaManager {
                 val (collection, relativePath, label) = when (messageType) {
                     MessageType.IMAGE -> Triple(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        "${Environment.DIRECTORY_PICTURES}/Connect",
-                        "Pictures/Connect"
+                        "${Environment.DIRECTORY_PICTURES}/ZeroTrace",
+                        "Pictures/ZeroTrace"
                     )
                     MessageType.VIDEO -> Triple(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        "${Environment.DIRECTORY_MOVIES}/Connect",
-                        "Movies/Connect"
+                        "${Environment.DIRECTORY_MOVIES}/ZeroTrace",
+                        "Movies/ZeroTrace"
                     )
                     MessageType.AUDIO -> Triple(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        "${Environment.DIRECTORY_MUSIC}/Connect",
-                        "Music/Connect"
+                        "${Environment.DIRECTORY_MUSIC}/ZeroTrace",
+                        "Music/ZeroTrace"
                     )
                     else -> Triple(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        "${Environment.DIRECTORY_DOWNLOADS}/Connect",
-                        "Downloads/Connect"
+                        "${Environment.DIRECTORY_DOWNLOADS}/ZeroTrace",
+                        "Downloads/ZeroTrace"
                     )
                 }
 
@@ -860,7 +860,7 @@ object LocalMediaManager {
                 @Suppress("DEPRECATION")
                 val downloadsDir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "Connect"
+                    "ZeroTrace"
                 )
                 if (!downloadsDir.exists()) downloadsDir.mkdirs()
                 val destFile = File(downloadsDir, resolvedName)
@@ -869,7 +869,7 @@ object LocalMediaManager {
                         input.copyTo(output)
                     }
                 }
-                "Saved to Downloads/Connect/$resolvedName"
+                "Saved to Downloads/ZeroTrace/$resolvedName"
             }
         }
     }
@@ -881,9 +881,9 @@ object LocalMediaManager {
         text: String
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val fileName = "connect_note_$timestamp.txt"
+            val fileName = "zerotrace_note_$timestamp.txt"
             val formattedBody = buildString {
-                appendLine("Connect — Device-Only Message Export")
+                appendLine("ZeroTrace — Device-Only Message Export")
                 appendLine("From: $senderName")
                 appendLine("Timestamp: $timestamp")
                 appendLine("----------------------------------------")
@@ -895,7 +895,7 @@ object LocalMediaManager {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                     put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Connect")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/ZeroTrace")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -911,16 +911,16 @@ object LocalMediaManager {
                     runCatching { resolver.delete(destUri, null, null) }
                     throw t
                 }
-                "Saved to Downloads/Connect/$fileName"
+                "Saved to Downloads/ZeroTrace/$fileName"
             } else {
                 @Suppress("DEPRECATION")
                 val downloadsDir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "Connect"
+                    "ZeroTrace"
                 )
                 if (!downloadsDir.exists()) downloadsDir.mkdirs()
                 File(downloadsDir, fileName).writeBytes(bytes)
-                "Saved to Downloads/Connect/$fileName"
+                "Saved to Downloads/ZeroTrace/$fileName"
             }
         }
     }

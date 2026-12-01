@@ -572,13 +572,164 @@ class ConnectDatabase(
         notifyChanged()
     }
 
-    suspend fun updateMessageStatus(messageId: String, status: MessageStatus): Unit = withContext(ioDispatcher) {
+    private fun statusRank(status: MessageStatus): Int = when (status) {
+        MessageStatus.SENDING -> 0
+        MessageStatus.SENT -> 1
+        MessageStatus.DELIVERED -> 2
+        MessageStatus.READ -> 3
+    }
+
+    suspend fun updateMessageStatus(messageId: String, status: MessageStatus): Unit =
+        updateMessagesStatus(listOf(messageId), status)
+
+    suspend fun updateMessagesStatus(messageIds: List<String>, newStatus: MessageStatus): Unit = withContext(ioDispatcher) {
+        val cleanIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return@withContext
+
         val db = writableDatabase
-        val values = ContentValues().apply {
-            put("status", status.name)
+        val affectedConversations = mutableSetOf<String>()
+        var anyUpdated = false
+
+        db.beginTransaction()
+        try {
+            val targetRank = statusRank(newStatus)
+            for (msgId in cleanIds) {
+                var convId: String? = null
+                var currentStatus = MessageStatus.SENDING
+                db.query(
+                    TABLE_MESSAGES,
+                    arrayOf("conversationId", "status"),
+                    "id = ?",
+                    arrayOf(msgId),
+                    null,
+                    null,
+                    null,
+                    "1"
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        convId = c.getString(0)
+                        currentStatus = try {
+                            MessageStatus.valueOf(c.getString(1))
+                        } catch (_: Exception) {
+                            MessageStatus.SENT
+                        }
+                    }
+                }
+
+                if (convId != null && targetRank > statusRank(currentStatus)) {
+                    val values = ContentValues().apply {
+                        put("status", newStatus.name)
+                    }
+                    val rows = db.update(TABLE_MESSAGES, values, "id = ?", arrayOf(msgId))
+                    if (rows > 0) {
+                        anyUpdated = true
+                        affectedConversations.add(convId)
+                    }
+                }
+            }
+
+            for (convId in affectedConversations) {
+                db.query(
+                    TABLE_MESSAGES,
+                    arrayOf("status"),
+                    "conversationId = ?",
+                    arrayOf(convId),
+                    null,
+                    null,
+                    "timestamp DESC",
+                    "1"
+                ).use { latest ->
+                    if (latest.moveToFirst()) {
+                        val convValues = ContentValues().apply {
+                            put("lastMessageStatus", latest.getString(0))
+                        }
+                        db.update(TABLE_CONVERSATIONS, convValues, "id = ?", arrayOf(convId))
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        db.update(TABLE_MESSAGES, values, "id = ?", arrayOf(messageId))
-        notifyChanged()
+
+        if (anyUpdated) {
+            notifyChanged()
+        }
+    }
+
+    suspend fun markIncomingMessagesRead(conversationId: String, peerId: String): List<String> = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val readIds = mutableListOf<String>()
+        var anyChanged = false
+
+        db.beginTransaction()
+        try {
+            db.query(
+                TABLE_MESSAGES,
+                arrayOf("id"),
+                "conversationId = ? AND senderId = ? AND status != ?",
+                arrayOf(conversationId, peerId, MessageStatus.READ.name),
+                null,
+                null,
+                "timestamp ASC"
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    readIds.add(cursor.getString(0))
+                }
+            }
+
+            if (readIds.isNotEmpty()) {
+                val msgValues = ContentValues().apply {
+                    put("status", MessageStatus.READ.name)
+                }
+                val updatedRows = db.update(
+                    TABLE_MESSAGES,
+                    msgValues,
+                    "conversationId = ? AND senderId = ? AND status != ?",
+                    arrayOf(conversationId, peerId, MessageStatus.READ.name)
+                )
+                if (updatedRows > 0) {
+                    anyChanged = true
+                }
+            }
+
+            val unreadRows = db.update(
+                TABLE_CONVERSATIONS,
+                ContentValues().apply { put("unreadCount", 0) },
+                "id = ? AND unreadCount != 0",
+                arrayOf(conversationId)
+            )
+            if (unreadRows > 0) {
+                anyChanged = true
+            }
+
+            db.query(
+                TABLE_MESSAGES,
+                arrayOf("senderId", "status"),
+                "conversationId = ?",
+                arrayOf(conversationId),
+                null,
+                null,
+                "timestamp DESC",
+                "1"
+            ).use { latest ->
+                if (latest.moveToFirst() && latest.getString(0) == peerId) {
+                    val convValues = ContentValues().apply {
+                        put("lastMessageStatus", latest.getString(1))
+                    }
+                    db.update(TABLE_CONVERSATIONS, convValues, "id = ?", arrayOf(conversationId))
+                }
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        if (anyChanged) {
+            notifyChanged()
+        }
+        readIds
     }
 
     suspend fun deleteMessage(messageId: String, conversationId: String): Unit = withContext(ioDispatcher) {
@@ -859,7 +1010,7 @@ class ConnectDatabase(
             id = "c_sarah",
             name = "Sarah Jenkins",
             phoneOrHandle = "+1 555-0142",
-            statusMessage = "Working remotely • Connect User",
+            statusMessage = "Working remotely • ZeroTrace User",
             avatarSeed = "sarah",
             lastSeen = now - 1000 * 60 * 5,
             isOnline = true
@@ -875,8 +1026,8 @@ class ConnectDatabase(
         )
         val c3 = Contact(
             id = "c_connect_team",
-            name = "Connect Security Bot",
-            phoneOrHandle = "connect.system",
+            name = "ZeroTrace Security Bot",
+            phoneOrHandle = "zerotrace.system",
             statusMessage = "All chats stored only on your device 🛡️",
             avatarSeed = "bot",
             lastSeen = now,
@@ -929,7 +1080,7 @@ class ConnectDatabase(
                 conversationId = conv3Id,
                 senderId = c3.id,
                 receiverId = "me",
-                content = "Welcome to Connect! 🚀\n\nThis app is built with a zero-cloud-storage architecture. All your messages, contacts, and logs reside solely in your phone's local storage.",
+                content = "Welcome to ZeroTrace! 🚀\n\nThis app is built with a zero-cloud-storage architecture. All your messages, contacts, and logs reside solely in your phone's local storage.",
                 type = MessageType.TEXT,
                 status = MessageStatus.READ,
                 timestamp = now - 1000 * 60 * 60 * 3,
@@ -957,7 +1108,7 @@ class ConnectDatabase(
                 conversationId = conv1Id,
                 senderId = "me",
                 receiverId = c1.id,
-                content = "Hey Sarah! Have you checked out the new Connect app?",
+                content = "Hey Sarah! Have you checked out the new ZeroTrace app?",
                 type = MessageType.TEXT,
                 status = MessageStatus.READ,
                 timestamp = now - 1000 * 60 * 25,

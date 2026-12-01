@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Connect</string>
+    <string name="app_name">ZeroTrace</string>
     <string name="tab_chats">Chats</string>
     <string name="tab_calls">Calls</string>
     <string name="tab_vault">Vault</string>

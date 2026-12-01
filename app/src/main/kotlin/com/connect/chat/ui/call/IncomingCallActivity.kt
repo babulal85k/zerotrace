@@ -79,7 +79,7 @@ class IncomingCallActivity : ComponentActivity() {
         val initialCallId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALL_ID).orEmpty()
         val initialCallerId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_ID).orEmpty()
         val initialCallerName = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_NAME).orEmpty()
-            .ifBlank { "Connect Caller" }
+            .ifBlank { "ZeroTrace Caller" }
         val initialCallerHandle = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_HANDLE).orEmpty()
         val initialCallType = if (intent.getStringExtra(ConnectNotificationManager.EXTRA_CALL_TYPE) == CallType.VIDEO.name) {
             CallType.VIDEO
@@ -178,7 +178,7 @@ class IncomingCallActivity : ComponentActivity() {
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Connect Encrypted ${if (callType == CallType.VIDEO) "Video" else "Audio"} Call",
+                                    text = "ZeroTrace Encrypted ${if (callType == CallType.VIDEO) "Video" else "Audio"} Call",
                                     color = ConnectTeal,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold

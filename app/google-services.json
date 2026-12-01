@@ -42,6 +42,43 @@
           ]
         }
       }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:143403177530:android:bf75981e118d66269bc703",
+        "android_client_info": {
+          "package_name": "com.zerotrace.chat"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "143403177530-mm9a7jrong95bc152lc281rb5e6u9rs4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.zerotrace.chat",
+            "certificate_hash": "8854126c4d28d51322d099fa8518c61c302e8edd"
+          }
+        },
+        {
+          "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAjvlsK4RHk-AT0q3Bd_HXEuLrFpyggpc0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
     }
   ],
   "configuration_version": "1"

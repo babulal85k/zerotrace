@@ -117,9 +117,22 @@ class ConnectApp : Application() {
             repository.seedSampleData()
         }
         firebaseRelay.initialize()
-        authManager.initialize { uid, name, phoneOrHandle, email, phoneNumber, statusMessage, avatarSeed ->
-            firebaseRelay.onUserAuthenticated(uid, name, phoneOrHandle, email, phoneNumber, statusMessage, avatarSeed)
-            ConnectBackgroundService.start(this)
+        authManager.initialize { uid, name, phoneOrHandle, email, phoneNumber, statusMessage, avatarSeed, isSuperAdmin ->
+            firebaseRelay.onUserAuthenticated(
+                uid = uid,
+                name = name,
+                phoneOrHandle = phoneOrHandle,
+                email = email,
+                phoneNumber = phoneNumber,
+                statusMessage = statusMessage,
+                avatarSeed = avatarSeed,
+                isSuperAdmin = isSuperAdmin
+            )
+            if (isSuperAdmin) {
+                ConnectBackgroundService.stop(this)
+            } else {
+                ConnectBackgroundService.start(this)
+            }
         }
     }
 
@@ -152,7 +165,7 @@ class ConnectApp : Application() {
                 val contactId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_ID).orEmpty()
                 val contactName = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_NAME)
                     .orEmpty()
-                    .ifBlank { "Connect User" }
+                    .ifBlank { "ZeroTrace User" }
                 if (convId.isNotBlank() && contactId.isNotBlank()) {
                     notificationManager.cancelConversationNotification(convId)
                     _pendingNavTarget.value = NotificationNavTarget.OpenChat(convId, contactId, contactName)
@@ -163,7 +176,7 @@ class ConnectApp : Application() {
                 val callerId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_ID).orEmpty()
                 val callerName = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_NAME)
                     .orEmpty()
-                    .ifBlank { "Connect Caller" }
+                    .ifBlank { "ZeroTrace Caller" }
                 val callerHandle = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_HANDLE).orEmpty()
                 val callType = if (intent.getStringExtra(ConnectNotificationManager.EXTRA_CALL_TYPE) == CallType.VIDEO.name) {
                     CallType.VIDEO
@@ -185,7 +198,7 @@ class ConnectApp : Application() {
                 val contactId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_ID).orEmpty()
                 val contactName = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_NAME)
                     .orEmpty()
-                    .ifBlank { "Connect Call" }
+                    .ifBlank { "ZeroTrace Call" }
                 val callType = if (intent.getStringExtra(ConnectNotificationManager.EXTRA_CALL_TYPE) == CallType.VIDEO.name) {
                     CallType.VIDEO
                 } else {
