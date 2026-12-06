@@ -12,8 +12,8 @@ android {
     applicationId = "com.zerotrace.chat"
     minSdk = 26
     targetSdk = 36
-    versionCode = 9
-    versionName = "1.14"
+    versionCode = 10
+    versionName = "2.0"
   }
 
   buildTypes {

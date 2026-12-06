@@ -1,11 +1,8 @@
 package com.connect.chat.ui.settings
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,9 +37,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ColorLens
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Devices
@@ -58,6 +53,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
@@ -70,7 +66,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -237,6 +232,7 @@ fun SettingsTabContent(
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
     var showLinkedDevicesDialog by remember { mutableStateOf(false) }
     var showWhoCanFindMeDialog by remember { mutableStateOf(false) }
     var showProfilePhotoVisibilityDialog by remember { mutableStateOf(false) }
@@ -572,6 +568,29 @@ fun SettingsTabContent(
         }.getOrNull() ?: ("1.14" to 8L)
     }
 
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("About ZeroTrace", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "ZeroTrace is a privacy-first messaging, status, encrypted Vault, and real-time WebRTC voice & video calling app with strict on-device storage.",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    Text("Version: v$versionName ($versionCode)", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Text("Developer: Babu Lal Mandal", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryAccent)
+                    Text("Contact: madhukarbabulal5@gmail.com", fontSize = 12.sp, color = tokens.secondaryText)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
     val activeLocksCount = listOf(
         isAppLockEnabled,
         isVaultLockEnabled,
@@ -792,14 +811,7 @@ fun SettingsTabContent(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Account Information & IDs", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
-                            Text("UID: ${uid.take(14)}... • Tap to edit email/phone", fontSize = 11.5.sp, color = tokens.secondaryText)
-                        }
-                        IconButton(onClick = {
-                            context.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(ClipData.newPlainText("Firebase UID", uid))
-                            Toast.makeText(context, "UID copied", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy UID", tint = tokens.primaryAccent, modifier = Modifier.size(17.dp))
+                            Text("Tap to manage searchable email & mobile", fontSize = 11.5.sp, color = tokens.secondaryText)
                         }
                     }
                     HorizontalDivider(color = tokens.divider)
@@ -1285,16 +1297,30 @@ fun SettingsTabContent(
 
         // ABOUT
         item(key = "cat_about") {
-            ZeroTraceSectionTag(label = "About & Legal")
+            ZeroTraceSectionTag(label = "About")
         }
         item(key = "card_about") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     SettingsNavRow(
+                        icon = Icons.Default.Shield,
+                        title = "About ZeroTrace",
+                        subtitle = "Privacy-first, device-only messaging & calling",
+                        onClick = { showAboutDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Person,
+                        title = "Developer",
+                        subtitle = "Babu Lal Mandal",
+                        onClick = { showAboutDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
                         icon = Icons.Default.Info,
                         title = "App Version",
                         subtitle = "ZeroTrace v$versionName ($versionCode) • com.zerotrace.chat",
-                        onClick = {}
+                        onClick = { showAboutDialog = true }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(
@@ -1316,13 +1342,6 @@ fun SettingsTabContent(
                         title = "Open-Source Licenses",
                         subtitle = "Compose, Navigation 3, WebRTC, Media3, Firebase",
                         onClick = { showLicensesDialog = true }
-                    )
-                    HorizontalDivider(color = tokens.divider)
-                    SettingsNavRow(
-                        icon = Icons.Default.Code,
-                        title = "Source Repository",
-                        subtitle = "github.com/babulal85k/zerotrace",
-                        onClick = { runCatching { uriHandler.openUri("https://github.com/babulal85k/zerotrace") } }
                     )
                 }
             }

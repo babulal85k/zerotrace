@@ -553,15 +553,6 @@ fun ProfileScreen(
                     GlassCard(shape = ZeroTraceRadius.cardShape) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             CopyableAccountRow(
-                                label = "Firebase UID",
-                                value = uid,
-                                onCopy = {
-                                    copyText("Firebase UID", uid)
-                                    Toast.makeText(context, "UID copied", Toast.LENGTH_SHORT).show()
-                                }
-                            )
-                            HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
-                            CopyableAccountRow(
                                 label = "Searchable Email",
                                 value = email.ifBlank { "Not linked" },
                                 onCopy = if (email.isNotBlank()) {
