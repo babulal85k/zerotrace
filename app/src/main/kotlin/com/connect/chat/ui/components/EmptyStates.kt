@@ -1,0 +1,212 @@
+package com.connect.chat.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceRadius
+import com.connect.chat.ui.theme.emeraldGlow
+
+@Composable
+fun EmptyChatsState(
+    onStartConversation: () -> Unit,
+    onFindPeople: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalZeroTraceTokens.current
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(136.dp)
+                    .emeraldGlow(tokens.primaryAccent, alpha = 0.20f, radiusScale = 0.95f),
+                contentAlignment = Alignment.Center
+            ) {
+                SpeechBubbleIllustration(
+                    accent = tokens.primaryAccent,
+                    secondary = tokens.secondaryAccent,
+                    surface = tokens.elevatedSurface
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Text(
+                text = "Your conversations start here",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = tokens.primaryText,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Connect privately with people you trust.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.secondaryText,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(26.dp))
+
+            Button(
+                onClick = onStartConversation,
+                shape = ZeroTraceRadius.buttonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tokens.primaryAccent,
+                    contentColor = Color(0xFF02281F)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .height(50.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Start a conversation",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onFindPeople,
+                shape = ZeroTraceRadius.buttonShape,
+                border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .height(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PersonSearch,
+                    contentDescription = null,
+                    tint = tokens.primaryAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Find people",
+                    color = tokens.primaryAccent,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeechBubbleIllustration(
+    accent: Color,
+    secondary: Color,
+    surface: Color
+) {
+    Canvas(modifier = Modifier.size(120.dp)) {
+        val w = size.width
+        val h = size.height
+
+        // Back secondary bubble
+        drawRoundRect(
+            color = surface.copy(alpha = 0.92f),
+            topLeft = Offset(w * 0.28f, h * 0.14f),
+            size = Size(w * 0.62f, h * 0.44f),
+            cornerRadius = CornerRadius(24f, 24f)
+        )
+        drawRoundRect(
+            color = accent.copy(alpha = 0.35f),
+            topLeft = Offset(w * 0.28f, h * 0.14f),
+            size = Size(w * 0.62f, h * 0.44f),
+            cornerRadius = CornerRadius(24f, 24f),
+            style = Stroke(width = 2.5f)
+        )
+
+        // Foreground primary emerald speech bubble
+        val bubbleLeft = w * 0.10f
+        val bubbleTop = h * 0.34f
+        val bubbleW = w * 0.66f
+        val bubbleH = h * 0.46f
+
+        drawRoundRect(
+            brush = Brush.linearGradient(listOf(accent, secondary)),
+            topLeft = Offset(bubbleLeft, bubbleTop),
+            size = Size(bubbleW, bubbleH),
+            cornerRadius = CornerRadius(28f, 28f)
+        )
+
+        val tail = Path().apply {
+            moveTo(bubbleLeft + bubbleW * 0.22f, bubbleTop + bubbleH - 2f)
+            lineTo(bubbleLeft + bubbleW * 0.10f, bubbleTop + bubbleH + h * 0.12f)
+            lineTo(bubbleLeft + bubbleW * 0.38f, bubbleTop + bubbleH - 2f)
+            close()
+        }
+        drawPath(tail, color = secondary)
+
+        // Three crisp encrypted message lines inside the foreground bubble
+        val lineY1 = bubbleTop + bubbleH * 0.38f
+        val lineY2 = bubbleTop + bubbleH * 0.62f
+        drawLine(
+            color = Color(0xFF032820),
+            start = Offset(bubbleLeft + bubbleW * 0.22f, lineY1),
+            end = Offset(bubbleLeft + bubbleW * 0.78f, lineY1),
+            strokeWidth = 6f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = Color(0xFF032820).copy(alpha = 0.75f),
+            start = Offset(bubbleLeft + bubbleW * 0.22f, lineY2),
+            end = Offset(bubbleLeft + bubbleW * 0.58f, lineY2),
+            strokeWidth = 6f,
+            cap = StrokeCap.Round
+        )
+    }
+}

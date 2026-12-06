@@ -1,0 +1,560 @@
+package com.connect.chat.data.firebase
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.connect.chat.data.local.LocalChatRepository
+import com.connect.chat.data.local.LocalMediaManager
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.database.FirebaseDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+
+sealed interface AuthState {
+    data object Loading : AuthState
+    data object Unauthenticated : AuthState
+    data class Authenticated(
+        val uid: String,
+        val displayName: String,
+        val phoneNumber: String?,
+        val email: String?,
+        val statusMessage: String = "🔒 Storing chats strictly on this device",
+        val avatarSeed: String = uid,
+        val avatarPhotoPath: String? = null,
+        val isSuperAdmin: Boolean = false
+    ) : AuthState
+}
+
+sealed interface EmailAuthState {
+    data object Idle : EmailAuthState
+    data object Loading : EmailAuthState
+    data class Info(val message: String) : EmailAuthState
+    data class Error(val message: String) : EmailAuthState
+}
+
+sealed interface GoogleAuthState {
+    data object Idle : GoogleAuthState
+    data object Loading : GoogleAuthState
+    data class Error(val message: String) : GoogleAuthState
+}
+
+class AuthManager(
+    private val context: Context,
+    private val repository: LocalChatRepository,
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
+) {
+    private val TAG = "AuthManager"
+
+    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val credentialManager: CredentialManager by lazy { CredentialManager.create(context) }
+
+    private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
+    val authState = _authState.asStateFlow()
+
+    private val _emailAuthState = MutableStateFlow<EmailAuthState>(EmailAuthState.Idle)
+    val emailAuthState = _emailAuthState.asStateFlow()
+
+    private val _googleAuthState = MutableStateFlow<GoogleAuthState>(GoogleAuthState.Idle)
+    val googleAuthState = _googleAuthState.asStateFlow()
+
+    @Volatile
+    private var isEmailSignUpInProgress = false
+
+    private val prefs by lazy {
+        context.getSharedPreferences("connect_profile_prefs", Context.MODE_PRIVATE)
+    }
+
+    private var onAuthenticatedCallback: ((uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String, isSuperAdmin: Boolean) -> Unit)? = null
+
+    private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        if (isEmailSignUpInProgress) return@AuthStateListener
+        val user = firebaseAuth.currentUser
+        if (user != null) {
+            handleSignedInUser(user)
+        } else {
+            _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    fun initialize(onAuthenticated: (uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String, isSuperAdmin: Boolean) -> Unit) {
+        onAuthenticatedCallback = onAuthenticated
+        try {
+            auth.addAuthStateListener(authListener)
+            val currentUser = auth.currentUser
+            if (currentUser != null) {
+                handleSignedInUser(currentUser)
+            } else {
+                _authState.value = AuthState.Unauthenticated
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "FirebaseAuth initialization error", e)
+            _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    private fun getDatabase(): FirebaseDatabase {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val app = FirebaseApp.getInstance()
+        val configuredUrl = app.options.databaseUrl?.takeIf { it.isNotBlank() }
+            ?: "https://connect-cd680-default-rtdb.asia-southeast1.firebasedatabase.app"
+        return FirebaseDatabase.getInstance(app, configuredUrl)
+    }
+
+    private suspend fun isUidLockedSuperAdmin(uid: String): Boolean {
+        return runCatching {
+            val snap = getDatabase().getReference("system/superAdmin").get().await()
+            val storedUid = snap.child("uid").getValue(String::class.java)
+            val locked = snap.child("locked").getValue(Boolean::class.java) ?: false
+            locked && storedUid == uid
+        }.getOrElse { false }
+    }
+
+    fun clearEmailAuthMessage() {
+        _emailAuthState.value = EmailAuthState.Idle
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        val cleanEmail = email.trim().lowercase()
+        if (!cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
+            _emailAuthState.value = EmailAuthState.Error("Enter a valid email address.")
+            return
+        }
+        if (password.isBlank()) {
+            _emailAuthState.value = EmailAuthState.Error("Enter your password.")
+            return
+        }
+
+        _emailAuthState.value = EmailAuthState.Loading
+        scope.launch {
+            try {
+                auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                _emailAuthState.value = EmailAuthState.Idle
+            } catch (e: FirebaseAuthException) {
+                val msg = when (e.errorCode) {
+                    "ERROR_OPERATION_NOT_ALLOWED" ->
+                        "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
+                    "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD", "ERROR_USER_NOT_FOUND" ->
+                        "Invalid email or password."
+                    else -> e.localizedMessage ?: "Email sign-in failed."
+                }
+                _emailAuthState.value = EmailAuthState.Error(msg)
+            } catch (e: Exception) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    e.localizedMessage ?: "Email sign-in failed."
+                )
+            }
+        }
+    }
+
+    fun signUpWithEmail(displayName: String, email: String, password: String) {
+        val cleanName = displayName.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanName.isBlank()) {
+            _emailAuthState.value = EmailAuthState.Error("Enter your display name.")
+            return
+        }
+        if (!cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
+            _emailAuthState.value = EmailAuthState.Error("Enter a valid email address.")
+            return
+        }
+        if (password.length < 6) {
+            _emailAuthState.value = EmailAuthState.Error("Password must be at least 6 characters.")
+            return
+        }
+
+        _emailAuthState.value = EmailAuthState.Loading
+        scope.launch {
+            isEmailSignUpInProgress = true
+            try {
+                val result = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                val user = result.user ?: throw IllegalStateException("Account creation failed.")
+                prefs.edit().putString("name_${user.uid}", cleanName).apply()
+                runCatching {
+                    val profileUpdate = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(profileUpdate).await()
+                }
+                _emailAuthState.value = EmailAuthState.Idle
+                isEmailSignUpInProgress = false
+                handleSignedInUser(user)
+            } catch (_: FirebaseAuthUserCollisionException) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    "An account with this email already exists. Please Sign In instead."
+                )
+            } catch (e: FirebaseAuthException) {
+                val msg = if (e.errorCode == "ERROR_OPERATION_NOT_ALLOWED") {
+                    "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
+                } else {
+                    e.localizedMessage ?: "Account creation failed."
+                }
+                _emailAuthState.value = EmailAuthState.Error(msg)
+            } catch (e: Exception) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    e.localizedMessage ?: "Account creation failed."
+                )
+            } finally {
+                isEmailSignUpInProgress = false
+            }
+        }
+    }
+
+    fun sendPasswordReset(email: String) {
+        val cleanEmail = email.trim().lowercase()
+        if (!cleanEmail.contains("@") || !cleanEmail.substringAfter("@").contains(".")) {
+            _emailAuthState.value = EmailAuthState.Error("Enter your email address first to reset your password.")
+            return
+        }
+        _emailAuthState.value = EmailAuthState.Loading
+        scope.launch {
+            try {
+                auth.sendPasswordResetEmail(cleanEmail).await()
+                _emailAuthState.value = EmailAuthState.Info("Password reset email sent to $cleanEmail.")
+            } catch (e: Exception) {
+                _emailAuthState.value = EmailAuthState.Error(
+                    e.localizedMessage ?: "Failed to send password reset email."
+                )
+            }
+        }
+    }
+
+    private fun handleSignedInUser(user: FirebaseUser) {
+        val savedName = prefs.getString("name_${user.uid}", null)?.trim().orEmpty()
+        val savedSecondaryEmail = prefs.getString("email_${user.uid}", null)?.trim()?.lowercase().orEmpty()
+        val savedSecondaryPhone = prefs.getString("phone_${user.uid}", null)?.trim().orEmpty()
+        val savedStatus = prefs.getString("status_${user.uid}", null)?.trim().orEmpty()
+        val savedAvatarSeed = prefs.getString("avatar_seed_${user.uid}", null)?.trim().orEmpty()
+        val savedAvatarPhoto = prefs.getString("avatar_photo_${user.uid}", null)?.takeIf {
+            it.isNotBlank() && java.io.File(it).exists()
+        }
+
+        val resolvedEmail = user.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: savedSecondaryEmail
+        val resolvedPhone = user.phoneNumber?.trim()?.takeIf { it.isNotBlank() }
+            ?: savedSecondaryPhone
+
+        val handle = resolvedEmail.ifBlank { resolvedPhone }.ifBlank { user.uid }
+        val name = savedName.ifBlank {
+            user.displayName?.takeIf { it.isNotBlank() }
+                ?: resolvedPhone.takeIf { it.isNotBlank() }
+                ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }
+                ?: "ZeroTrace User"
+        }
+        val statusMessage = savedStatus.ifBlank { "🔒 Storing chats strictly on this device" }
+        val avatarSeed = savedAvatarSeed.ifBlank { user.uid }
+
+        scope.launch {
+            val isSuperAdmin = isUidLockedSuperAdmin(user.uid)
+            val effectiveName = if (isSuperAdmin) savedName.ifBlank { user.displayName?.ifBlank { "Super Admin" } ?: "Super Admin" } else name
+            if (!isSuperAdmin) {
+                repository.syncSignedInUser(
+                    uid = user.uid,
+                    name = effectiveName,
+                    phoneOrHandle = handle,
+                    email = resolvedEmail,
+                    phoneNumber = resolvedPhone,
+                    statusMessage = statusMessage,
+                    avatarSeed = avatarSeed
+                )
+            }
+            onAuthenticatedCallback?.invoke(
+                user.uid,
+                effectiveName,
+                handle,
+                resolvedEmail,
+                resolvedPhone,
+                statusMessage,
+                avatarSeed,
+                isSuperAdmin
+            )
+            _authState.value = AuthState.Authenticated(
+                uid = user.uid,
+                displayName = effectiveName,
+                phoneNumber = resolvedPhone.takeIf { it.isNotBlank() },
+                email = resolvedEmail.takeIf { it.isNotBlank() },
+                statusMessage = statusMessage,
+                avatarSeed = avatarSeed,
+                avatarPhotoPath = savedAvatarPhoto,
+                isSuperAdmin = isSuperAdmin
+            )
+        }
+    }
+
+    // --- Google Sign-In (Credential Manager + Firebase Auth) ---
+
+    fun signInWithGoogle(activity: Activity) {
+        val webClientIdResId = activity.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            activity.packageName
+        )
+        val webClientId = if (webClientIdResId != 0) {
+            activity.getString(webClientIdResId)
+        } else {
+            ""
+        }
+
+        if (webClientId.isBlank()) {
+            _googleAuthState.value = GoogleAuthState.Error(
+                "Google Sign-In is not configured in google-services.json yet. " +
+                    "Enable Google provider in Firebase Console, add your SHA-1 fingerprint, and re-download app/google-services.json."
+            )
+            return
+        }
+
+        _googleAuthState.value = GoogleAuthState.Loading
+        scope.launch {
+            try {
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(webClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+
+                val result = credentialManager.getCredential(
+                    context = activity,
+                    request = request
+                )
+
+                val credential = result.credential
+                if (credential is CustomCredential &&
+                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                    val firebaseCred = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+                    auth.signInWithCredential(firebaseCred).await()
+                    _googleAuthState.value = GoogleAuthState.Idle
+                } else {
+                    _googleAuthState.value = GoogleAuthState.Error("Unexpected credential type received.")
+                }
+            } catch (e: GetCredentialCancellationException) {
+                _googleAuthState.value = GoogleAuthState.Idle
+            } catch (e: NoCredentialException) {
+                Log.w(TAG, "No Google credential found", e)
+                _googleAuthState.value = GoogleAuthState.Error(
+                    "No Google account available on this device or SHA-1/OAuth client not configured in Firebase Console."
+                )
+            } catch (e: GetCredentialException) {
+                Log.w(TAG, "Credential error", e)
+                _googleAuthState.value = GoogleAuthState.Error(
+                    e.localizedMessage ?: "Google Sign-In failed."
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Google Firebase sign-in failed", e)
+                _googleAuthState.value = GoogleAuthState.Error(
+                    e.localizedMessage ?: "Authentication with Firebase failed."
+                )
+            }
+        }
+    }
+
+    fun clearGoogleAuthError() {
+        _googleAuthState.value = GoogleAuthState.Idle
+    }
+
+    fun updateDisplayName(newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        val user = auth.currentUser ?: return
+
+        prefs.edit().putString("name_${user.uid}", trimmed).apply()
+        scope.launch {
+            try {
+                val updates = UserProfileChangeRequest.Builder()
+                    .setDisplayName(trimmed)
+                    .build()
+                user.updateProfile(updates).await()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to update display name", e)
+            }
+            handleSignedInUser(user)
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        statusMessage: String,
+        emailInput: String?,
+        phoneInput: String?,
+        avatarSeed: String
+    ) {
+        val user = auth.currentUser ?: return
+        val cleanName = displayName.trim()
+        val cleanStatus = statusMessage.trim()
+        val cleanSeed = avatarSeed.trim()
+
+        val editor = prefs.edit()
+        if (cleanName.isNotBlank()) {
+            editor.putString("name_${user.uid}", cleanName)
+        }
+        if (cleanStatus.isBlank()) {
+            editor.remove("status_${user.uid}")
+        } else {
+            editor.putString("status_${user.uid}", cleanStatus)
+        }
+        if (cleanSeed.isBlank()) {
+            editor.remove("avatar_seed_${user.uid}")
+        } else {
+            editor.putString("avatar_seed_${user.uid}", cleanSeed)
+        }
+        if (emailInput != null) {
+            val cleanEmail = emailInput.trim().lowercase()
+            if (cleanEmail.isBlank()) editor.remove("email_${user.uid}") else editor.putString("email_${user.uid}", cleanEmail)
+        }
+        if (phoneInput != null) {
+            val cleanPhone = phoneInput.trim().replace(" ", "").replace("-", "")
+            if (cleanPhone.isBlank()) editor.remove("phone_${user.uid}") else editor.putString("phone_${user.uid}", cleanPhone)
+        }
+        editor.apply()
+
+        scope.launch {
+            if (cleanName.isNotBlank()) {
+                runCatching {
+                    val updates = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(updates).await()
+                }
+            }
+            handleSignedInUser(user)
+        }
+    }
+
+    fun updateProfilePhoto(uri: Uri?) {
+        val user = auth.currentUser ?: return
+        scope.launch {
+            if (uri == null) {
+                val old = prefs.getString("avatar_photo_${user.uid}", null)
+                LocalMediaManager.deleteLocalVaultFile(context, old)
+                prefs.edit().remove("avatar_photo_${user.uid}").apply()
+            } else {
+                val savedPath = LocalMediaManager.saveProfileAvatar(context, user.uid, uri)
+                if (savedPath != null) {
+                    prefs.edit().putString("avatar_photo_${user.uid}", savedPath).apply()
+                }
+            }
+            handleSignedInUser(user)
+        }
+    }
+
+    fun updateSecondaryContactInfo(emailInput: String?, phoneInput: String?) {
+        val user = auth.currentUser ?: return
+        val editor = prefs.edit()
+        if (emailInput != null) {
+            val cleanEmail = emailInput.trim().lowercase()
+            if (cleanEmail.isBlank()) {
+                editor.remove("email_${user.uid}")
+            } else {
+                editor.putString("email_${user.uid}", cleanEmail)
+            }
+        }
+        if (phoneInput != null) {
+            val cleanPhone = phoneInput.trim().replace(" ", "").replace("-", "")
+            if (cleanPhone.isBlank()) {
+                editor.remove("phone_${user.uid}")
+            } else {
+                editor.putString("phone_${user.uid}", cleanPhone)
+            }
+        }
+        editor.apply()
+        handleSignedInUser(user)
+    }
+
+    fun signOut() {
+        scope.launch {
+            try {
+                auth.signOut()
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Exception) {
+                Log.w(TAG, "Sign out warning", e)
+            }
+            _emailAuthState.value = EmailAuthState.Idle
+            _googleAuthState.value = GoogleAuthState.Idle
+            _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    fun deleteAccount(
+        onDeleteFirebaseData: suspend (String) -> Unit,
+        onClearLocalLock: () -> Unit,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
+        val user = auth.currentUser
+        if (user == null) {
+            onResult(false, "No signed-in user found.")
+            return
+        }
+        val uid = user.uid
+        scope.launch(Dispatchers.IO) {
+            try {
+                // 1. Delete user directory, presence, and transit entries from Firebase
+                onDeleteFirebaseData(uid)
+
+                // 2. Delete Firebase Auth account
+                user.delete().await()
+
+                // 3. Clear local device profile, SQLite vault, and lock preferences
+                prefs.edit()
+                    .remove("name_$uid")
+                    .remove("status_$uid")
+                    .remove("avatar_seed_$uid")
+                    .remove("avatar_photo_$uid")
+                    .remove("email_$uid")
+                    .remove("phone_$uid")
+                    .apply()
+                repository.clearDeviceData()
+                onClearLocalLock()
+                try {
+                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                } catch (_: Exception) {}
+
+                _emailAuthState.value = EmailAuthState.Idle
+                _googleAuthState.value = GoogleAuthState.Idle
+                _authState.value = AuthState.Unauthenticated
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(true, null)
+                }
+            } catch (e: FirebaseAuthRecentLoginRequiredException) {
+                Log.w(TAG, "Recent login required for user deletion", e)
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(
+                        false,
+                        "For security, please Sign Out and Sign In again before deleting your User ID."
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to delete user account", e)
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(false, e.localizedMessage ?: "Failed to delete User ID.")
+                }
+            }
+        }
+    }
+}

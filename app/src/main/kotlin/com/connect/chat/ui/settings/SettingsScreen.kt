@@ -1,0 +1,1116 @@
+package com.connect.chat.ui.settings
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.EnhancedEncryption
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.connect.chat.ConnectApp
+import com.connect.chat.data.firebase.AuthState
+import com.connect.chat.data.firebase.FirebaseConnectionStatus
+import com.connect.chat.data.local.AccentColorOption
+import com.connect.chat.data.local.AppLockManager
+import com.connect.chat.data.local.ChatPreferences
+import com.connect.chat.data.local.ChatWallpaperOption
+import com.connect.chat.data.local.FontScaleOption
+import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.ThemeModeOption
+import com.connect.chat.data.local.models.StorageStats
+import com.connect.chat.service.ConnectBackgroundService
+import com.connect.chat.ui.common.AvatarView
+import com.connect.chat.ui.common.BiometricHelper
+import com.connect.chat.ui.common.PermissionUtils
+import com.connect.chat.ui.common.PinEntryDialog
+import com.connect.chat.ui.common.getAvatarColor
+import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceRadius
+
+@Composable
+fun SettingsTabContent(
+    firebaseStatus: FirebaseConnectionStatus,
+    authState: AuthState,
+    appLockManager: AppLockManager,
+    chatPreferences: ChatPreferences,
+    isAppLockEnabled: Boolean,
+    hasPinSet: Boolean,
+    defaultRealtimeText: Boolean,
+    onOpenProfile: () -> Unit,
+    onOpenBlockedContacts: () -> Unit,
+    onOpenStorageManagement: () -> Unit,
+    onOpenEncryptionInfo: () -> Unit,
+    onOpenPrivacyInfo: () -> Unit,
+    onUpdateProfile: (name: String, status: String, email: String?, phone: String?, avatarSeed: String) -> Unit,
+    onUpdateProfilePhoto: (Uri?) -> Unit,
+    onUpdateContactIds: (email: String?, phone: String?) -> Unit,
+    onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = LocalZeroTraceTokens.current
+    val uriHandler = LocalUriHandler.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val app = ConnectApp.instance
+    val repository = app.repository
+    val relayManager = app.firebaseRelay
+
+    val authed = authState as? AuthState.Authenticated
+    val displayName = authed?.displayName ?: "ZeroTrace User"
+    val statusMessage = authed?.statusMessage ?: "🔒 Storing chats strictly on this device"
+    val userEmail = authed?.email.orEmpty()
+    val userPhone = authed?.phoneNumber.orEmpty()
+    val handle = userEmail.ifBlank { userPhone }.ifBlank { "Local Account" }
+    val uid = authed?.uid ?: "Not signed in"
+    val currentAvatarSeed = authed?.avatarSeed ?: uid
+    val avatarPhotoPath = authed?.avatarPhotoPath
+
+    val isBgServiceRunning by ConnectBackgroundService.isRunning.collectAsStateWithLifecycle()
+    val isBiometricEnabled by appLockManager.isBiometricEnabled.collectAsStateWithLifecycle()
+    val isVaultLockEnabled by appLockManager.isVaultLockEnabled.collectAsStateWithLifecycle()
+    val wakeOnMessage by chatPreferences.wakeScreenOnMessage.collectAsStateWithLifecycle()
+    val showLockscreenPreview by chatPreferences.showLockscreenPreview.collectAsStateWithLifecycle()
+    val sendReadReceipts by chatPreferences.sendReadReceipts.collectAsStateWithLifecycle()
+    val shareOnlineStatus by chatPreferences.shareOnlineStatus.collectAsStateWithLifecycle()
+    val shareLastSeen by chatPreferences.shareLastSeen.collectAsStateWithLifecycle()
+    val autoDownloadMedia by chatPreferences.autoDownloadMedia.collectAsStateWithLifecycle()
+    val defaultDisappearing by chatPreferences.defaultDisappearingTimer.collectAsStateWithLifecycle()
+    val themeMode by chatPreferences.themeMode.collectAsStateWithLifecycle()
+    val accentColor by chatPreferences.accentColor.collectAsStateWithLifecycle()
+    val wallpaper by chatPreferences.chatWallpaper.collectAsStateWithLifecycle()
+    val fontScale by chatPreferences.fontScale.collectAsStateWithLifecycle()
+    val reduceAnimations by chatPreferences.reduceAnimations.collectAsStateWithLifecycle()
+    val blockedContacts by repository.getBlockedContactsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+    val storageStats by repository.getStorageStatsFlow().collectAsStateWithLifecycle(
+        initialValue = StorageStats(0, 0, 0, 0L, 0L)
+    )
+
+    var hasNotifPerm by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
+    var hasFullScreenPerm by remember { mutableStateOf(PermissionUtils.canUseFullScreenIntent(context)) }
+    var isBatteryUnrestricted by remember { mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context)) }
+    val biometricAvailable = remember(context) { BiometricHelper.isBiometricOrCredentialAvailable(context) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPerm = PermissionUtils.hasNotificationPermission(context)
+                hasFullScreenPerm = PermissionUtils.canUseFullScreenIntent(context)
+                isBatteryUnrestricted = PermissionUtils.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted || PermissionUtils.hasNotificationPermission(context)
+    }
+
+    val profilePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) onUpdateProfilePhoto(uri)
+    }
+
+    var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showEditIdsDialog by remember { mutableStateOf(false) }
+    var showSetPinDialog by remember { mutableStateOf(false) }
+    var pendingPinPurpose by remember { mutableStateOf("pin") } // "app", "vault", "pin"
+    var showDeleteAccountConfirm by remember { mutableStateOf(false) }
+    var showDisappearingDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var showAccentDialog by remember { mutableStateOf(false) }
+    var showWallpaperDialog by remember { mutableStateOf(false) }
+    var showFontScaleDialog by remember { mutableStateOf(false) }
+    var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
+    var showTermsDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
+    var showLinkedDevicesDialog by remember { mutableStateOf(false) }
+
+    var nameDraft by remember(displayName) { mutableStateOf(displayName) }
+    var statusDraft by remember(statusMessage) { mutableStateOf(statusMessage) }
+    var emailDraft by remember(userEmail) { mutableStateOf(userEmail) }
+    var phoneDraft by remember(userPhone) { mutableStateOf(userPhone) }
+    var avatarSeedDraft by remember(currentAvatarSeed) { mutableStateOf(currentAvatarSeed) }
+
+    val presetAvatarSeeds = remember(uid) {
+        listOf(uid, "emerald_0", "ocean_1", "violet_2", "rose_3", "amber_4", "indigo_6")
+    }
+
+    // Dialogs
+    if (showEditProfileDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditProfileDialog = false },
+            title = { Text("Edit Profile", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AvatarView(name = nameDraft.ifBlank { displayName }, seed = avatarSeedDraft, size = 60.dp, isOnline = true, photoPath = avatarPhotoPath)
+                        Column {
+                            OutlinedButton(
+                                onClick = { profilePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Change Photo", fontSize = 12.sp, color = tokens.primaryAccent)
+                            }
+                            if (!avatarPhotoPath.isNullOrBlank()) {
+                                TextButton(onClick = { onUpdateProfilePhoto(null) }) {
+                                    Text("Remove Photo", fontSize = 11.sp, color = tokens.error)
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presetAvatarSeeds.forEach { seedOption ->
+                            val selected = avatarSeedDraft == seedOption
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(getAvatarColor(seedOption))
+                                    .border(if (selected) 2.5.dp else 1.dp, Color.White, CircleShape)
+                                    .clickable { avatarSeedDraft = seedOption },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = nameDraft, onValueChange = { nameDraft = it }, label = { Text("Display Name") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = statusDraft, onValueChange = { if (it.length <= 200) statusDraft = it }, label = { Text("About / Bio") }, maxLines = 2, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = emailDraft, onValueChange = { emailDraft = it }, label = { Text("Searchable Email ID") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = phoneDraft, onValueChange = { phoneDraft = it }, label = { Text("Searchable Mobile") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent), modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateProfile(nameDraft, statusDraft, emailDraft, phoneDraft, avatarSeedDraft)
+                        showEditProfileDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                ) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showEditProfileDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showEditIdsDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditIdsDialog = false },
+            title = { Text("Searchable ZeroTrace IDs", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Contacts can look up your account using these identifiers.", fontSize = 12.sp, color = tokens.secondaryText)
+                    OutlinedTextField(value = emailDraft, onValueChange = { emailDraft = it }, label = { Text("Email ID") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = phoneDraft, onValueChange = { phoneDraft = it }, label = { Text("Mobile Number") }, singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent), modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateContactIds(emailDraft, phoneDraft)
+                        showEditIdsDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                ) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showEditIdsDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showSetPinDialog) {
+        PinEntryDialog(
+            title = if (hasPinSet) "Change Lock PIN" else "Set Lock PIN",
+            subtitle = "Use this 4-6 digit PIN for App Lock, Chat Lock, and Encrypted Vault Lock.",
+            isSettingNewPin = true,
+            appLockManager = appLockManager,
+            onDismiss = { showSetPinDialog = false },
+            onSuccess = {
+                showSetPinDialog = false
+                when (pendingPinPurpose) {
+                    "app" -> appLockManager.setAppLockEnabled(true)
+                    "vault" -> appLockManager.setVaultLockEnabled(true)
+                }
+                pendingPinPurpose = "pin"
+            }
+        )
+    }
+
+    if (showDisappearingDialog) {
+        val options = listOf("Off" to 0L, "10 Seconds" to 10_000L, "1 Minute" to 60_000L, "1 Hour" to 3_600_000L, "24 Hours" to 86_400_000L)
+        OptionPickerDialog(
+            title = "Default Disappearing Timer",
+            options = options.map { it.first to (defaultDisappearing == it.second) },
+            onSelect = { index ->
+                chatPreferences.setDefaultDisappearingTimer(options[index].second)
+                showDisappearingDialog = false
+            },
+            onDismiss = { showDisappearingDialog = false }
+        )
+    }
+
+    if (showThemeDialog) {
+        val entries = ThemeModeOption.entries
+        OptionPickerDialog(
+            title = "Theme",
+            options = entries.map { it.label to (it == themeMode) },
+            onSelect = { idx ->
+                chatPreferences.setThemeMode(entries[idx])
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false }
+        )
+    }
+
+    if (showAccentDialog) {
+        val entries = AccentColorOption.entries
+        OptionPickerDialog(
+            title = "Accent Color",
+            options = entries.map { it.label to (it == accentColor) },
+            onSelect = { idx ->
+                chatPreferences.setAccentColor(entries[idx])
+                showAccentDialog = false
+            },
+            onDismiss = { showAccentDialog = false }
+        )
+    }
+
+    if (showWallpaperDialog) {
+        val entries = ChatWallpaperOption.entries
+        OptionPickerDialog(
+            title = "Chat & Surface Wallpaper",
+            options = entries.map { it.label to (it == wallpaper) },
+            onSelect = { idx ->
+                chatPreferences.setChatWallpaper(entries[idx])
+                showWallpaperDialog = false
+            },
+            onDismiss = { showWallpaperDialog = false }
+        )
+    }
+
+    if (showFontScaleDialog) {
+        val entries = FontScaleOption.entries
+        OptionPickerDialog(
+            title = "Font Size",
+            options = entries.map { it.label to (it == fontScale) },
+            onSelect = { idx ->
+                chatPreferences.setFontScale(entries[idx])
+                showFontScaleDialog = false
+            },
+            onDismiss = { showFontScaleDialog = false }
+        )
+    }
+
+    if (showLinkedDevicesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLinkedDevicesDialog = false },
+            title = { Text("Linked Devices", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Primary Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Background Relay: ${if (isBgServiceRunning) "Running" else "Standby"}",
+                        fontSize = 12.5.sp,
+                        color = tokens.primaryAccent
+                    )
+                    Text(
+                        text = "Multi-device cloud sync is unavailable in Device-Only mode because chat history is stored exclusively on this device.",
+                        fontSize = 12.sp,
+                        color = tokens.secondaryText
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLinkedDevicesDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showPrivacyPolicyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyPolicyDialog = false },
+            title = { Text("ZeroTrace Privacy Policy", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("• Local Storage: Chat histories, contacts, and call logs live inside your device's private SQLite sandbox; Vault files are encrypted with AES-256-GCM.", fontSize = 12.5.sp)
+                    Text("• Ephemeral Relay: Firebase RTDB is used for Authentication, searchable directory metadata (/users), presence (/presence), WebRTC call signaling (/calls), and transient message transit (/transit, deleted on delivery).", fontSize = 12.5.sp)
+                    Text("• Full Control: Delete any chat, contact ID, Vault file, or your Firebase account anytime.", fontSize = 12.5.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPrivacyPolicyDialog = false
+                        runCatching { uriHandler.openUri("https://github.com/babulal85k/Connect/blob/main/PRIVACY_POLICY.md") }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                ) { Text("Open Online", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showPrivacyPolicyDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showTermsDialog) {
+        AlertDialog(
+            onDismissRequest = { showTermsDialog = false },
+            title = { Text("Terms of Service", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "ZeroTrace is provided as a privacy-focused messaging and calling client. Because chat history is stored only on your device, uninstalling the app or purging device data permanently removes local conversations and AES-256-GCM Vault files without cloud recovery.",
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showTermsDialog = false }) { Text("Understood") }
+            }
+        )
+    }
+
+    if (showLicensesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicensesDialog = false },
+            title = { Text("Open-Source Licenses", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("• Jetpack Compose, Material 3 & Navigation 3 — Apache License 2.0", fontSize = 12.sp)
+                    Text("• AndroidX Media3 (ExoPlayer & Transformer) — Apache License 2.0", fontSize = 12.sp)
+                    Text("• Stream WebRTC Android SDK — Apache License 2.0", fontSize = 12.sp)
+                    Text("• Firebase Android SDKs (Auth & RTDB) — Apache License 2.0", fontSize = 12.sp)
+                    Text("• Kotlin Coroutines & Serialization — Apache License 2.0", fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicensesDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showDeleteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountConfirm = false },
+            title = { Text("Delete Your ZeroTrace User ID?") },
+            text = { Text("This permanently deletes your Firebase User ID, directory listing, and all local chats, call logs, and encrypted Vault files on this device.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountConfirm = false
+                        onDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.error)
+                ) { Text("Delete Permanently") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteAccountConfirm = false }) { Text("Cancel") } }
+        )
+    }
+
+    val (versionName, versionCode) = remember {
+        runCatching {
+            val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+            val vName = pInfo.versionName ?: "1.14"
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode
+            else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+            vName to vCode
+        }.getOrNull() ?: ("1.14" to 8L)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ACCOUNT
+        item(key = "cat_account") { SettingsCategoryHeader("ACCOUNT") }
+        item(key = "card_account") {
+            GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenProfile)
+                            .padding(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AvatarView(
+                            name = displayName,
+                            seed = currentAvatarSeed,
+                            size = 62.dp,
+                            isOnline = shareOnlineStatus,
+                            photoPath = avatarPhotoPath
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(displayName, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = tokens.primaryText)
+                            Text(statusMessage, fontSize = 12.sp, color = tokens.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(handle, fontSize = 11.5.sp, color = tokens.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { showEditProfileDialog = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent)
+                        }
+                    }
+
+                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 10.dp))
+
+                    SettingsNavRow(
+                        icon = Icons.Default.AccountCircle,
+                        title = "Profile & QR Code",
+                        subtitle = "Manage display name, bio, photo & profile QR",
+                        onClick = onOpenProfile
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showEditIdsDialog = true }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Email, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Account Information & IDs", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
+                            Text("UID: ${uid.take(14)}... • Tap to edit email/phone", fontSize = 11.5.sp, color = tokens.secondaryText)
+                        }
+                        IconButton(onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                ?.setPrimaryClip(ClipData.newPlainText("Firebase UID", uid))
+                            Toast.makeText(context, "UID copied", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy UID", tint = tokens.primaryAccent, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Devices,
+                        title = "Linked Devices",
+                        subtitle = "This device only • Multi-device sync unavailable",
+                        onClick = { showLinkedDevicesDialog = true }
+                    )
+                }
+            }
+        }
+
+        // PRIVACY
+        item(key = "cat_privacy") { SettingsCategoryHeader("PRIVACY") }
+        item(key = "card_privacy") {
+            GlassCard(shape = ZeroTraceRadius.cardShape) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Schedule,
+                        title = "Last Seen",
+                        subtitle = "Update lastSeen timestamp in Firebase presence",
+                        checked = shareLastSeen,
+                        onCheckedChange = {
+                            chatPreferences.setShareLastSeen(it)
+                            relayManager.refreshPresenceVisibility()
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Visibility,
+                        title = "Online Visibility",
+                        subtitle = "Show online badge to contacts via Firebase presence",
+                        checked = shareOnlineStatus,
+                        onCheckedChange = {
+                            chatPreferences.setShareOnlineStatus(it)
+                            relayManager.refreshPresenceVisibility()
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsUnavailableRow(
+                        icon = Icons.Default.AccountCircle,
+                        title = "Profile Photo Visibility",
+                        reason = "Unavailable — photos stay local on device (no cloud media upload)"
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.DoneAll,
+                        title = "Read Receipts",
+                        subtitle = "Send & receive blue checkmarks on read messages",
+                        checked = sendReadReceipts,
+                        onCheckedChange = { chatPreferences.setSendReadReceipts(it) }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Block,
+                        title = "Blocked Contacts",
+                        subtitle = if (blockedContacts.isEmpty()) "None blocked" else "${blockedContacts.size} blocked",
+                        onClick = onOpenBlockedContacts
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Schedule,
+                        title = "Disappearing Messages (Default)",
+                        subtitle = formatTimerLabel(defaultDisappearing),
+                        onClick = { showDisappearingDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Bolt,
+                        title = "Real-Time Live Text (Default)",
+                        subtitle = "Stream typed text live & auto-send without tapping Send",
+                        checked = defaultRealtimeText,
+                        onCheckedChange = { chatPreferences.setDefaultRealtimeText(it) }
+                    )
+                }
+            }
+        }
+
+        // SECURITY
+        item(key = "cat_security") { SettingsCategoryHeader("SECURITY") }
+        item(key = "card_security") {
+            GlassCard(shape = ZeroTraceRadius.cardShape) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Lock,
+                        title = "App Lock",
+                        subtitle = if (isAppLockEnabled) "App locked with PIN / Biometrics" else "Require PIN or biometrics on launch",
+                        checked = isAppLockEnabled,
+                        onCheckedChange = { checked ->
+                            if (checked && !hasPinSet) {
+                                pendingPinPurpose = "app"
+                                showSetPinDialog = true
+                            } else {
+                                appLockManager.setAppLockEnabled(checked)
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Shield,
+                        title = "Vault Lock",
+                        subtitle = if (isVaultLockEnabled) "Vault tab requires unlock" else "Lock Vault separately from chats",
+                        checked = isVaultLockEnabled,
+                        onCheckedChange = { checked ->
+                            if (checked && !hasPinSet) {
+                                pendingPinPurpose = "vault"
+                                showSetPinDialog = true
+                            } else {
+                                appLockManager.setVaultLockEnabled(checked)
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Fingerprint,
+                        title = "Biometric Authentication",
+                        subtitle = if (biometricAvailable) "Allow fingerprint / face / device credential" else "No biometric or screen lock enrolled on device",
+                        checked = isBiometricEnabled && biometricAvailable,
+                        enabled = biometricAvailable,
+                        onCheckedChange = { appLockManager.setBiometricEnabled(it) }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = {
+                            pendingPinPurpose = "pin"
+                            showSetPinDialog = true
+                        }) {
+                            Text(if (hasPinSet) "Change Lock PIN" else "Set Lock PIN", color = tokens.primaryAccent)
+                        }
+                        if (isAppLockEnabled) {
+                            TextButton(onClick = { appLockManager.lockApp() }) {
+                                Text("Lock Now", color = tokens.warning)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.NotificationsActive,
+                        title = "Wake Screen on Message",
+                        subtitle = "Turn screen on for incoming messages",
+                        checked = wakeOnMessage,
+                        onCheckedChange = { chatPreferences.setWakeScreenOnMessage(it) }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.NotificationsActive,
+                        title = "Lockscreen Message Preview",
+                        subtitle = "Display sender & message text on lockscreen",
+                        checked = showLockscreenPreview,
+                        onCheckedChange = { chatPreferences.setShowLockscreenPreview(it) }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.EnhancedEncryption,
+                        title = "Encryption Information",
+                        subtitle = "Verify AES-256-GCM Vault & sandboxed SQLite details",
+                        onClick = onOpenEncryptionInfo
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.PrivacyTip,
+                        title = "Device-Only Architecture",
+                        subtitle = "See exactly what stays local vs Firebase transit",
+                        onClick = onOpenPrivacyInfo
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    // Device Sessions & Relay Status
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Device Session & Relay", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
+                                Text(
+                                    text = "Firebase: ${firebaseStatus.name} • Background Service: ${if (isBgServiceRunning) "Active" else "Stopped"}",
+                                    fontSize = 11.5.sp,
+                                    color = tokens.secondaryText
+                                )
+                            }
+                            if (!isBgServiceRunning) {
+                                TextButton(onClick = { ConnectBackgroundService.start(context) }) {
+                                    Text("Start", color = tokens.primaryAccent)
+                                }
+                            } else {
+                                Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            TextButton(onClick = {
+                                if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PermissionUtils.openNotificationSettings(context)
+                                }
+                            }) {
+                                Text(if (hasNotifPerm) "Notification Settings" else "Grant Notifications", fontSize = 12.sp, color = tokens.primaryAccent)
+                            }
+                            if (!isBatteryUnrestricted) {
+                                TextButton(onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) }) {
+                                    Text("Unrestricted Battery", fontSize = 12.sp, color = tokens.warning)
+                                }
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !hasFullScreenPerm) {
+                                TextButton(onClick = { PermissionUtils.openFullScreenIntentSettings(context) }) {
+                                    Text("Enable Lockscreen Calls", fontSize = 12.sp, color = tokens.warning)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // APPEARANCE
+        item(key = "cat_appearance") { SettingsCategoryHeader("APPEARANCE") }
+        item(key = "card_appearance") {
+            GlassCard(shape = ZeroTraceRadius.cardShape) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsNavRow(
+                        icon = Icons.Default.Palette,
+                        title = "Theme",
+                        subtitle = themeMode.label,
+                        onClick = { showThemeDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.ColorLens,
+                        title = "Accent Color",
+                        subtitle = accentColor.label,
+                        onClick = { showAccentDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Wallpaper,
+                        title = "Chat Wallpaper",
+                        subtitle = wallpaper.label,
+                        onClick = { showWallpaperDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.FormatSize,
+                        title = "Font Size",
+                        subtitle = fontScale.label,
+                        onClick = { showFontScaleDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Animation,
+                        title = "Reduce Animations",
+                        subtitle = "Minimize motion transitions across screens",
+                        checked = reduceAnimations,
+                        onCheckedChange = { chatPreferences.setReduceAnimations(it) }
+                    )
+                }
+            }
+        }
+
+        // STORAGE
+        item(key = "cat_storage") { SettingsCategoryHeader("STORAGE") }
+        item(key = "card_storage") {
+            GlassCard(shape = ZeroTraceRadius.cardShape) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsNavRow(
+                        icon = Icons.Default.Storage,
+                        title = "Storage, Media & Cache Management",
+                        subtitle = "${LocalMediaManager.formatFileSize(storageStats.databaseSizeBytes + storageStats.vaultEncryptedBytes + storageStats.chatMediaBytes)} used locally",
+                        onClick = onOpenStorageManagement
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Download,
+                        title = "Auto-Save Relay Media",
+                        subtitle = "Store incoming media on device automatically",
+                        checked = autoDownloadMedia,
+                        onCheckedChange = { chatPreferences.setAutoDownloadMedia(it) }
+                    )
+                }
+            }
+        }
+
+        // ABOUT
+        item(key = "cat_about") { SettingsCategoryHeader("ABOUT") }
+        item(key = "card_about") {
+            GlassCard(shape = ZeroTraceRadius.cardShape) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SettingsNavRow(
+                        icon = Icons.Default.Info,
+                        title = "App Version",
+                        subtitle = "ZeroTrace v$versionName ($versionCode) • com.zerotrace.chat",
+                        onClick = {}
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.PrivacyTip,
+                        title = "Privacy Policy",
+                        subtitle = "Zero cloud message retention & relay transparency",
+                        onClick = { showPrivacyPolicyDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Gavel,
+                        title = "Terms of Service",
+                        subtitle = "Device-only storage terms",
+                        onClick = { showTermsDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Description,
+                        title = "Open-Source Licenses",
+                        subtitle = "Compose, Navigation 3, WebRTC, Media3, Firebase",
+                        onClick = { showLicensesDialog = true }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.Code,
+                        title = "Source Repository",
+                        subtitle = "github.com/babulal85k/zerotrace",
+                        onClick = { runCatching { uriHandler.openUri("https://github.com/babulal85k/zerotrace") } }
+                    )
+                }
+            }
+        }
+
+        // Account Exit Actions
+        item(key = "actions_exit") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onSignOut,
+                    shape = ZeroTraceRadius.buttonShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = tokens.error, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sign Out", color = tokens.error, fontWeight = FontWeight.SemiBold)
+                }
+
+                Button(
+                    onClick = { showDeleteAccountConfirm = true },
+                    shape = ZeroTraceRadius.buttonShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.error.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Default.DeleteForever, contentDescription = null, tint = tokens.error, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Delete My ZeroTrace User ID", color = tokens.error, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryHeader(title: String) {
+    val tokens = LocalZeroTraceTokens.current
+    Text(
+        text = title,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.sp,
+        color = tokens.primaryAccent,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+    )
+}
+
+@Composable
+private fun SettingsNavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
+            Text(text = subtitle, fontSize = 11.5.sp, color = tokens.secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = tokens.secondaryText, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) tokens.primaryAccent else tokens.secondaryText,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) tokens.primaryText else tokens.secondaryText
+            )
+            Text(text = subtitle, fontSize = 11.5.sp, color = tokens.secondaryText)
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = tokens.primaryAccent)
+        )
+    }
+}
+
+@Composable
+private fun SettingsUnavailableRow(
+    icon: ImageVector,
+    title: String,
+    reason: String
+) {
+    val tokens = LocalZeroTraceTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tokens.secondaryText, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.secondaryText)
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = tokens.warning.copy(alpha = 0.14f),
+                    border = BorderStroke(0.5.dp, tokens.warning.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = "UNAVAILABLE",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.warning,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(text = reason, fontSize = 11.5.sp, color = tokens.secondaryText)
+        }
+    }
+}
+
+@Composable
+private fun OptionPickerDialog(
+    title: String,
+    options: List<Pair<String, Boolean>>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                options.forEachIndexed { idx, (label, isSelected) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(idx) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = { onSelect(idx) },
+                            colors = RadioButtonDefaults.colors(selectedColor = tokens.primaryAccent)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(label, fontSize = 14.sp, color = tokens.primaryText)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+private fun formatTimerLabel(millis: Long): String = when (millis) {
+    10_000L -> "10 Seconds"
+    60_000L -> "1 Minute"
+    3_600_000L -> "1 Hour"
+    86_400_000L -> "24 Hours"
+    else -> "Off"
+}

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shield Symbol -->
+    <path
+        android:fillColor="#16D6A5"
+        android:pathData="M54,20 C54,20 78,27 86,37 C86,63 72,81 54,90 C36,81 22,63 22,37 C30,27 54,20 54,20 Z" />
+
+    <!-- Inner Dark Accent Shield Base -->
+    <path
+        android:fillColor="#071A20"
+        android:pathData="M54,24 C54,24 75,30 82,39 C82,61 69,77 54,85 C39,77 26,61 26,39 C33,30 54,24 54,24 Z" />
+
+    <!-- Encrypted Chat Bubble -->
+    <path
+        android:fillColor="#16D6A5"
+        android:pathData="M38,36 h32 c5.5,0 10,4.5 10,10 v18 c0,5.5 -4.5,10 -10,10 h-8 l-8,8 v-8 h-16 c-5.5,0 -10,-4.5 -10,-10 v-18 c0,-5.5 4.5,-10 10,-10 z" />
+
+    <!-- Padlock Body inside Chat Bubble -->
+    <path
+        android:fillColor="#071A20"
+        android:pathData="M48,46 h12 v11 h-12 z" />
+
+    <!-- Padlock Shackle -->
+    <path
+        android:strokeColor="#071A20"
+        android:strokeWidth="3.2"
+        android:fillColor="#00000000"
+        android:pathData="M50,46 v-3.5 c0,-2.2 1.8,-4 4,-4 c2.2,0 4,1.8 4,4 v3.5" />
+
+    <!-- Keyhole -->
+    <path
+        android:fillColor="#16D6A5"
+        android:pathData="M54,50 a1.2,1.2 0,1 1,0 2.4 a1.2,1.2 0,1 1,0 -2.4 z" />
+</vector>
