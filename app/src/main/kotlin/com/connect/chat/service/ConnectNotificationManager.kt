@@ -31,6 +31,7 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.webrtc.CallSession
+import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.ui.call.IncomingCallActivity
 import java.util.concurrent.ConcurrentHashMap
 
@@ -459,21 +460,40 @@ class ConnectNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val toggleMuteIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_TOGGLE_MUTE_CALL
+        }
+        val toggleMutePendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQ_TOGGLE_MUTE_CALL,
+            toggleMuteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val remotePerson = Person.Builder()
             .setName(session.contactName.ifBlank { "ZeroTrace Call" })
             .setKey(session.contactId)
             .setImportant(true)
             .build()
 
-        val statusLabel = when {
-            session.callType == CallType.VIDEO -> "Video call in progress"
-            else -> "Audio call in progress"
+        val statusLabel = when (session.callState) {
+            CallState.DIALING -> "Calling..."
+            CallState.RINGING -> "Ringing..."
+            else -> when {
+                session.callType == CallType.VIDEO && session.isMuted -> "Video call • Muted"
+                session.callType == CallType.VIDEO -> "Video call in progress"
+                session.isMuted -> "Audio call • Muted"
+                else -> "Audio call in progress"
+            }
         }
 
         val callStyle = NotificationCompat.CallStyle.forOngoingCall(
             remotePerson,
             hangupPendingIntent
         ).setIsVideo(session.callType == CallType.VIDEO)
+
+        val isConnected = session.callState == CallState.CONNECTED
+        val callStartTimeMs = System.currentTimeMillis() - (session.durationSeconds * 1000L)
 
         return NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -486,7 +506,13 @@ class ConnectNotificationManager(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setSilent(true)
-            .setUsesChronometer(true)
+            .setWhen(callStartTimeMs)
+            .setUsesChronometer(isConnected)
+            .addAction(
+                if (session.isMuted) R.drawable.ic_call_mic else R.drawable.ic_call_mic_off,
+                if (session.isMuted) "Unmute" else "Mute",
+                toggleMutePendingIntent
+            )
             .setContentIntent(contentPendingIntent)
             .build()
     }
@@ -661,6 +687,7 @@ class ConnectNotificationManager(private val context: Context) {
         const val ACTION_ANSWER_CALL = "com.connect.chat.ACTION_ANSWER_CALL"
         const val ACTION_DECLINE_CALL = "com.connect.chat.ACTION_DECLINE_CALL"
         const val ACTION_HANGUP_CALL = "com.connect.chat.ACTION_HANGUP_CALL"
+        const val ACTION_TOGGLE_MUTE_CALL = "com.connect.chat.ACTION_TOGGLE_MUTE_CALL"
         const val ACTION_OPEN_ACTIVE_CALL = "com.connect.chat.ACTION_OPEN_ACTIVE_CALL"
         const val ACTION_DIRECT_REPLY = "com.connect.chat.ACTION_DIRECT_REPLY"
         const val ACTION_MARK_READ = "com.connect.chat.ACTION_MARK_READ"
@@ -683,5 +710,6 @@ class ConnectNotificationManager(private val context: Context) {
         private const val REQ_DECLINE_CALL = 104
         private const val REQ_ONGOING_CALL = 105
         private const val REQ_HANGUP_CALL = 106
+        private const val REQ_TOGGLE_MUTE_CALL = 107
     }
 }

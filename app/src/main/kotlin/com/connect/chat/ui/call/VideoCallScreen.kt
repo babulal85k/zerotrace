@@ -1,5 +1,6 @@
 package com.connect.chat.ui.call
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -27,9 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -40,7 +43,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +57,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.webrtc.CallState
@@ -63,17 +64,16 @@ import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.theme.ConnectDarkBackground
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
-import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
-import org.webrtc.VideoTrack
 import java.util.Locale
 
 @Composable
 fun VideoCallScreen(
     contactId: String,
     contactName: String,
-    onCallEnded: () -> Unit
+    onCallEnded: () -> Unit,
+    onMinimize: () -> Unit = {},
+    onEnterPip: (() -> Unit)? = null,
+    isInPipMode: Boolean = false
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
@@ -83,6 +83,10 @@ fun VideoCallScreen(
     val contactAvatarPhotos by app.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
     val localVideoTrack by callManager.localVideoTrackFlow.collectAsStateWithLifecycle()
     val remoteVideoTrack by callManager.remoteVideoTrackFlow.collectAsStateWithLifecycle()
+
+    BackHandler(enabled = !isInPipMode) {
+        onMinimize()
+    }
 
     var hasPermissions by remember {
         mutableStateOf(PermissionUtils.hasVideoCallPermissions(context))
@@ -115,6 +119,16 @@ fun VideoCallScreen(
     }
 
     val session = callSession
+    if (isInPipMode && session != null && session.callState != CallState.ENDED) {
+        CallPipView(
+            session = session,
+            remoteVideoTrack = remoteVideoTrack,
+            localVideoTrack = localVideoTrack,
+            eglContext = callManager.eglBase.eglBaseContext,
+            contactAvatarPhoto = contactAvatarPhotos[contactId]
+        )
+        return
+    }
 
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulseScale by infiniteTransition.animateFloat(
@@ -260,12 +274,50 @@ fun VideoCallScreen(
             }
         }
 
-        // Top Status Header & Permission Warning
+        // Top Status Header & Minimize/PiP Controls
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 48.dp, start = 20.dp, end = 140.dp)
+                .padding(top = 48.dp, start = 16.dp, end = 140.dp)
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onMinimize,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Minimize call",
+                        tint = Color.White
+                    )
+                }
+
+                if (onEnterPip != null) {
+                    IconButton(
+                        onClick = onEnterPip,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PictureInPictureAlt,
+                            contentDescription = "Pop out PiP",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
             Surface(
                 color = Color.Black.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(16.dp)
@@ -282,7 +334,12 @@ fun VideoCallScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "WebRTC P2P • Direct Media",
+                        text = if (session?.callState == CallState.CONNECTED) {
+                            val d = session.durationSeconds
+                            String.format(Locale.getDefault(), "WebRTC • %02d:%02d", d / 60, d % 60)
+                        } else {
+                            "WebRTC P2P • Direct Media"
+                        },
                         fontSize = 11.sp,
                         color = Color.White
                     )
@@ -403,49 +460,4 @@ fun VideoCallScreen(
             }
         }
     }
-}
-
-@Composable
-private fun WebRtcVideoRenderer(
-    videoTrack: VideoTrack,
-    eglContext: EglBase.Context,
-    isMirror: Boolean,
-    isOverlay: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val renderer = remember {
-        SurfaceViewRenderer(context).apply {
-            init(eglContext, null)
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            setEnableHardwareScaler(true)
-            setZOrderMediaOverlay(isOverlay)
-        }
-    }
-
-    LaunchedEffect(isMirror) {
-        renderer.setMirror(isMirror)
-    }
-
-    DisposableEffect(videoTrack) {
-        videoTrack.addSink(renderer)
-        onDispose {
-            try {
-                videoTrack.removeSink(renderer)
-            } catch (_: Exception) {}
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            try {
-                renderer.release()
-            } catch (_: Exception) {}
-        }
-    }
-
-    AndroidView(
-        factory = { renderer },
-        modifier = modifier
-    )
 }

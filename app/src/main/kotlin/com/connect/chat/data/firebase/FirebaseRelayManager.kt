@@ -6,6 +6,8 @@ import com.connect.chat.ConnectApp
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.models.AbuseReport
+import com.connect.chat.data.local.models.AnnouncementLevel
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.DiscoverabilitySettings
@@ -15,8 +17,16 @@ import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.ProfilePhotoVisibility
+import com.connect.chat.data.local.models.ReportStatus
 import com.connect.chat.data.local.models.StatusItem
 import com.connect.chat.data.local.models.StatusMediaType
+import com.connect.chat.data.local.models.SubscriptionPlan
+import com.connect.chat.data.local.models.SubscriptionSource
+import com.connect.chat.data.local.models.SubscriptionStatus
+import com.connect.chat.data.local.models.SystemConfig
+import com.connect.chat.data.local.models.UserMetadataStats
+import com.connect.chat.data.local.models.UserModerationState
+import com.connect.chat.data.local.models.UserSubscription
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
@@ -24,6 +34,7 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +42,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,6 +53,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -112,6 +127,13 @@ class FirebaseRelayManager(
     private var blocksRef: DatabaseReference? = null
     private var contactsRef: DatabaseReference? = null
     private var avatarsRef: DatabaseReference? = null
+    private var subscriptionsRef: DatabaseReference? = null
+    private var moderationRef: DatabaseReference? = null
+    private var reportsRef: DatabaseReference? = null
+    private var systemConfigRef: DatabaseReference? = null
+    private var userStatsRef: DatabaseReference? = null
+    private var discoveryIndexRef: DatabaseReference? = null
+    private var discoveryStatusRef: DatabaseReference? = null
 
     @Volatile
     private var functionsBaseUrl: String = FirebaseTransitConfig().functionsBaseUrl
@@ -137,6 +159,30 @@ class FirebaseRelayManager(
     private val _adminDashboardError = MutableStateFlow<String?>(null)
     val adminDashboardError = _adminDashboardError.asStateFlow()
 
+    private val _adminSubscriptions = MutableStateFlow<Map<String, UserSubscription>>(emptyMap())
+    val adminSubscriptions = _adminSubscriptions.asStateFlow()
+
+    private val _adminModerationStates = MutableStateFlow<Map<String, UserModerationState>>(emptyMap())
+    val adminModerationStates = _adminModerationStates.asStateFlow()
+
+    private val _adminReports = MutableStateFlow<List<AbuseReport>>(emptyList())
+    val adminReports = _adminReports.asStateFlow()
+
+    private val _adminUserStats = MutableStateFlow<Map<String, UserMetadataStats>>(emptyMap())
+    val adminUserStats = _adminUserStats.asStateFlow()
+
+    private val _currentUserSubscription = MutableStateFlow(UserSubscription())
+    val currentUserSubscription = _currentUserSubscription.asStateFlow()
+
+    private val _currentUserModeration = MutableStateFlow(UserModerationState())
+    val currentUserModeration = _currentUserModeration.asStateFlow()
+
+    private val _systemConfig = MutableStateFlow(SystemConfig())
+    val systemConfig = _systemConfig.asStateFlow()
+
+    private val _forcedDisconnectEvent = MutableStateFlow<Long?>(null)
+    val forcedDisconnectEvent = _forcedDisconnectEvent.asStateFlow()
+
     private val _contactPresence = MutableStateFlow<Map<String, ContactPresence>>(emptyMap())
     val contactPresence = _contactPresence.asStateFlow()
 
@@ -157,6 +203,11 @@ class FirebaseRelayManager(
     private var currentUserPhone: String = ""
     private var currentUserStatus: String = "🔒 Storing chats strictly on this device"
     private var currentUserAvatarSeed: String = ""
+    private var sessionStartedAt: Long = System.currentTimeMillis()
+
+    private val controlPrefs by lazy {
+        context.getSharedPreferences("connect_control_prefs", Context.MODE_PRIVATE)
+    }
 
     private val revokedMessageIds = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -167,11 +218,21 @@ class FirebaseRelayManager(
     private var callsListener: ChildEventListener? = null
     private var callsQueryRef: com.google.firebase.database.Query? = null
     private var connectedListener: ValueEventListener? = null
+    private var userSubscriptionListener: ValueEventListener? = null
+    private var userSubscriptionRef: DatabaseReference? = null
+    private var userModerationListener: ValueEventListener? = null
+    private var userModerationRef: DatabaseReference? = null
+    private var systemConfigListener: ValueEventListener? = null
 
     private var adminUsersListener: ValueEventListener? = null
     private var adminPresenceListener: ValueEventListener? = null
     private var adminActivityListener: ValueEventListener? = null
     private var adminActivityQuery: com.google.firebase.database.Query? = null
+    private var adminSubscriptionsListener: ValueEventListener? = null
+    private var adminModerationListener: ValueEventListener? = null
+    private var adminReportsListener: ValueEventListener? = null
+    private var adminReportsQuery: com.google.firebase.database.Query? = null
+    private var adminUserStatsListener: ValueEventListener? = null
     private var cachedUsersSnapshot: DataSnapshot? = null
     private var cachedPresenceSnapshot: DataSnapshot? = null
 
@@ -183,7 +244,7 @@ class FirebaseRelayManager(
 
     @Synchronized
     private fun ensureDatabaseInitialized(customDbUrl: String? = null): Boolean {
-        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null && blocksRef != null && contactsRef != null && avatarsRef != null) {
+        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null && blocksRef != null && contactsRef != null && avatarsRef != null && subscriptionsRef != null && moderationRef != null && reportsRef != null && systemConfigRef != null && userStatsRef != null && discoveryIndexRef != null && discoveryStatusRef != null) {
             return true
         }
         return try {
@@ -207,6 +268,13 @@ class FirebaseRelayManager(
             blocksRef = db.getReference("blocks")
             contactsRef = db.getReference("contacts")
             avatarsRef = db.getReference("avatars")
+            subscriptionsRef = db.getReference("subscriptions")
+            moderationRef = db.getReference("moderation")
+            reportsRef = db.getReference("reports")
+            systemConfigRef = db.getReference("system/config")
+            userStatsRef = db.getReference("userStats")
+            discoveryIndexRef = db.getReference("discoveryIndex")
+            discoveryStatusRef = db.getReference("discoveryStatus")
 
             if (_connectionStatus.value != FirebaseConnectionStatus.CONNECTED) {
                 _connectionStatus.value = FirebaseConnectionStatus.CONNECTING
@@ -276,12 +344,14 @@ class FirebaseRelayManager(
             currentUserPhone = cleanPhone
             currentUserStatus = cleanStatus
             currentUserAvatarSeed = cleanAvatarSeed
+            sessionStartedAt = System.currentTimeMillis()
 
             publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone, cleanStatus, cleanAvatarSeed)
             pullRemoteDiscoverabilityIfPresent(uid)
             pullRemoteAvatarVisibilityIfPresent(uid)
             syncContactsAndBlocksToFirebase()
             setupPresence()
+            listenForUserControlState(uid)
             listenForTransitMessages()
             listenForLiveText()
             listenForIncomingCalls()
@@ -334,12 +404,22 @@ class FirebaseRelayManager(
         try {
             avatarsRef?.child(uid)?.removeValue()?.await()
         } catch (_: Exception) {}
+        try {
+            val prevTokens = controlPrefs.getStringSet("discovery_tokens_$uid", emptySet()).orEmpty()
+            for (token in prevTokens) {
+                runCatching { discoveryIndexRef?.child(token)?.removeValue()?.await() }
+            }
+            controlPrefs.edit().remove("discovery_tokens_$uid").apply()
+            discoveryStatusRef?.child(uid)?.removeValue()?.await()
+        } catch (_: Exception) {}
         isCurrentUserSuperAdmin = false
         currentUserId = ""
         currentUserEmail = ""
         currentUserPhone = ""
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
+        _currentUserSubscription.value = UserSubscription()
+        _currentUserModeration.value = UserModerationState()
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
         ConnectBackgroundService.stop(context)
     }
@@ -350,23 +430,44 @@ class FirebaseRelayManager(
             liveListener?.let { listener -> liveInboxRef?.removeEventListener(listener) }
             callsListener?.let { listener -> callsQueryRef?.removeEventListener(listener) }
             connectedListener?.let { listener -> database?.getReference(".info/connected")?.removeEventListener(listener) }
+            userSubscriptionListener?.let { listener -> userSubscriptionRef?.removeEventListener(listener) }
+            userModerationListener?.let { listener -> userModerationRef?.removeEventListener(listener) }
+            systemConfigListener?.let { listener -> systemConfigRef?.removeEventListener(listener) }
             adminUsersListener?.let { listener -> usersRef?.removeEventListener(listener) }
             adminPresenceListener?.let { listener -> presenceRef?.removeEventListener(listener) }
             adminActivityListener?.let { listener -> adminActivityQuery?.removeEventListener(listener) }
+            adminSubscriptionsListener?.let { listener -> subscriptionsRef?.removeEventListener(listener) }
+            adminModerationListener?.let { listener -> moderationRef?.removeEventListener(listener) }
+            adminReportsListener?.let { listener -> adminReportsQuery?.removeEventListener(listener) }
+            adminUserStatsListener?.let { listener -> userStatsRef?.removeEventListener(listener) }
         } catch (_: Exception) {}
         transitListener = null
         liveListener = null
         liveInboxRef = null
         callsListener = null
         connectedListener = null
+        userSubscriptionListener = null
+        userSubscriptionRef = null
+        userModerationListener = null
+        userModerationRef = null
+        systemConfigListener = null
         adminUsersListener = null
         adminPresenceListener = null
         adminActivityListener = null
         adminActivityQuery = null
+        adminSubscriptionsListener = null
+        adminModerationListener = null
+        adminReportsListener = null
+        adminReportsQuery = null
+        adminUserStatsListener = null
         cachedUsersSnapshot = null
         cachedPresenceSnapshot = null
         _adminUsers.value = emptyList()
         _adminActivity.value = emptyList()
+        _adminSubscriptions.value = emptyMap()
+        _adminModerationStates.value = emptyMap()
+        _adminReports.value = emptyList()
+        _adminUserStats.value = emptyMap()
         _adminDashboardError.value = null
         detachContactPresenceListeners()
         detachContactAvatarListeners()
@@ -572,6 +673,83 @@ class FirebaseRelayManager(
         }
         adminActivityListener = aListener
         query?.addValueEventListener(aListener)
+
+        val subListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val map = mutableMapOf<String, UserSubscription>()
+                for (child in snapshot.children) {
+                    val uid = child.key ?: continue
+                    map[uid] = parseUserSubscriptionSnapshot(uid, child)
+                }
+                _adminSubscriptions.value = map
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Admin subscriptions observer error: ${error.message}")
+            }
+        }
+        adminSubscriptionsListener = subListener
+        subscriptionsRef?.addValueEventListener(subListener)
+
+        val modListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val map = mutableMapOf<String, UserModerationState>()
+                for (child in snapshot.children) {
+                    val uid = child.key ?: continue
+                    map[uid] = parseUserModerationSnapshot(uid, child)
+                }
+                _adminModerationStates.value = map
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Admin moderation observer error: ${error.message}")
+            }
+        }
+        adminModerationListener = modListener
+        moderationRef?.addValueEventListener(modListener)
+
+        val repQuery = reportsRef?.orderByChild("createdAt")?.limitToLast(250)
+        adminReportsQuery = repQuery
+        val repListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                _adminReports.value = parseAdminReportsSnapshot(snapshot)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Admin reports observer error: ${error.message}")
+            }
+        }
+        adminReportsListener = repListener
+        repQuery?.addValueEventListener(repListener)
+
+        val statsListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val map = mutableMapOf<String, UserMetadataStats>()
+                for (child in snapshot.children) {
+                    val uid = child.key ?: continue
+                    map[uid] = parseUserStatsSnapshot(child)
+                }
+                _adminUserStats.value = map
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Admin stats observer error: ${error.message}")
+            }
+        }
+        adminUserStatsListener = statsListener
+        userStatsRef?.addValueEventListener(statsListener)
+
+        val sysListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                _systemConfig.value = parseSystemConfigSnapshot(snapshot)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.w(TAG, "Admin system config observer error: ${error.message}")
+            }
+        }
+        systemConfigListener = sysListener
+        systemConfigRef?.addValueEventListener(sysListener)
     }
 
     fun refreshSuperAdminDashboard() {
@@ -587,10 +765,486 @@ class FirebaseRelayManager(
                 if (actSnap != null) {
                     _adminActivity.value = parseAdminActivitySnapshot(actSnap)
                 }
+                subscriptionsRef?.get()?.await()?.let { snap ->
+                    val map = mutableMapOf<String, UserSubscription>()
+                    for (child in snap.children) {
+                        val uid = child.key ?: continue
+                        map[uid] = parseUserSubscriptionSnapshot(uid, child)
+                    }
+                    _adminSubscriptions.value = map
+                }
+                moderationRef?.get()?.await()?.let { snap ->
+                    val map = mutableMapOf<String, UserModerationState>()
+                    for (child in snap.children) {
+                        val uid = child.key ?: continue
+                        map[uid] = parseUserModerationSnapshot(uid, child)
+                    }
+                    _adminModerationStates.value = map
+                }
+                reportsRef?.orderByChild("createdAt")?.limitToLast(250)?.get()?.await()?.let { snap ->
+                    _adminReports.value = parseAdminReportsSnapshot(snap)
+                }
+                userStatsRef?.get()?.await()?.let { snap ->
+                    val map = mutableMapOf<String, UserMetadataStats>()
+                    for (child in snap.children) {
+                        val uid = child.key ?: continue
+                        map[uid] = parseUserStatsSnapshot(child)
+                    }
+                    _adminUserStats.value = map
+                }
+                systemConfigRef?.get()?.await()?.let { snap ->
+                    _systemConfig.value = parseSystemConfigSnapshot(snap)
+                }
             }.onFailure { err ->
                 _adminDashboardError.value = err.localizedMessage ?: "Failed to refresh Super Admin data."
             }
         }
+    }
+
+    private fun listenForUserControlState(uid: String) {
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+
+        val subRef = subscriptionsRef?.child(uid)
+        if (subRef != null) {
+            userSubscriptionRef = subRef
+            val sListener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    _currentUserSubscription.value = parseUserSubscriptionSnapshot(uid, snapshot)
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "Subscription listener cancelled: ${error.message}")
+                }
+            }
+            userSubscriptionListener = sListener
+            subRef.addValueEventListener(sListener)
+        }
+
+        val modRef = moderationRef?.child(uid)
+        if (modRef != null) {
+            userModerationRef = modRef
+            val mListener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val state = parseUserModerationSnapshot(uid, snapshot)
+                    _currentUserModeration.value = state
+                    val lastHandled = controlPrefs.getLong("last_force_disconnect_$uid", 0L)
+                    if (state.forceDisconnectAt > sessionStartedAt && state.forceDisconnectAt > lastHandled) {
+                        controlPrefs.edit().putLong("last_force_disconnect_$uid", state.forceDisconnectAt).apply()
+                        _forcedDisconnectEvent.value = state.forceDisconnectAt
+                    }
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "Moderation listener cancelled: ${error.message}")
+                }
+            }
+            userModerationListener = mListener
+            modRef.addValueEventListener(mListener)
+        }
+
+        val sysRef = systemConfigRef
+        if (sysRef != null) {
+            val sysListener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    _systemConfig.value = parseSystemConfigSnapshot(snapshot)
+                }
+
+                override fun onCancelled(error: DatabaseError) {
+                    Log.w(TAG, "System config listener cancelled: ${error.message}")
+                }
+            }
+            systemConfigListener = sysListener
+            sysRef.addValueEventListener(sysListener)
+        }
+    }
+
+    fun refreshCurrentUserControlState() {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            runCatching {
+                subscriptionsRef?.child(uid)?.get()?.await()?.let {
+                    _currentUserSubscription.value = parseUserSubscriptionSnapshot(uid, it)
+                }
+                moderationRef?.child(uid)?.get()?.await()?.let {
+                    _currentUserModeration.value = parseUserModerationSnapshot(uid, it)
+                }
+                systemConfigRef?.get()?.await()?.let {
+                    _systemConfig.value = parseSystemConfigSnapshot(it)
+                }
+            }
+        }
+    }
+
+    fun consumeForcedDisconnectEvent() {
+        _forcedDisconnectEvent.value = null
+    }
+
+    fun syncPlaySubscription(sub: UserSubscription) {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            val existing = _currentUserSubscription.value
+            if (existing.source == SubscriptionSource.ADMIN_GRANT || existing.status == SubscriptionStatus.REVOKED) {
+                return@launch
+            }
+            val payload = mapOf(
+                "uid" to uid,
+                "plan" to sub.plan.name,
+                "status" to sub.status.name,
+                "source" to SubscriptionSource.PLAY_BILLING.name,
+                "productId" to sub.productId.take(128),
+                "expiresAt" to sub.expiresAt,
+                "updatedAt" to System.currentTimeMillis(),
+                "updatedBy" to uid,
+                "note" to sub.note.take(240)
+            )
+            runCatching {
+                subscriptionsRef?.child(uid)?.setValue(payload)?.await()
+                logUserActivity("SUBSCRIPTION_SYNCED", "${sub.plan.name} (${sub.status.name})")
+            }.onFailure { err ->
+                Log.w(TAG, "Play subscription sync skipped: ${err.message}")
+            }
+        }
+    }
+
+    suspend fun submitAbuseReport(
+        reportedUid: String,
+        reportedName: String,
+        reason: String,
+        details: String = "",
+        messageId: String = "",
+        messagePreview: String = ""
+    ): Result<String> {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) {
+            return Result.failure(IllegalStateException("Must be signed in as a user to submit a report."))
+        }
+        if (!ensureDatabaseInitialized()) {
+            return Result.failure(IllegalStateException("Connection unavailable. Please try again."))
+        }
+        return runCatching {
+            val ref = reportsRef?.push() ?: throw IllegalStateException("Reports service unavailable.")
+            val reportId = ref.key ?: UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "id" to reportId.take(80),
+                "reporterUid" to uid,
+                "reporterName" to currentUserName.ifBlank { "ZeroTrace User" }.take(120),
+                "reportedUid" to reportedUid.take(128),
+                "reportedName" to reportedName.ifBlank { "ZeroTrace User" }.take(120),
+                "reason" to reason.trim().ifBlank { "Other" }.take(80),
+                "details" to details.trim().take(400),
+                "messageId" to messageId.trim().take(128),
+                "messagePreview" to messagePreview.trim().take(500),
+                "status" to ReportStatus.OPEN.name,
+                "adminNotes" to "",
+                "createdAt" to now,
+                "resolvedAt" to 0L,
+                "resolvedBy" to ""
+            )
+            ref.setValue(payload).await()
+            incrementUserStat("reportsSubmittedCount")
+            logUserActivity("REPORT_SUBMITTED", "Reported ${reportedName.take(40)} ($reason)")
+            reportId
+        }
+    }
+
+    suspend fun adminGrantOrUpdateSubscription(
+        targetUid: String,
+        targetName: String,
+        plan: SubscriptionPlan,
+        status: SubscriptionStatus,
+        durationDays: Int,
+        note: String = ""
+    ): Result<Unit> {
+        if (!isCurrentUserSuperAdmin) return Result.failure(IllegalStateException("Unauthorized"))
+        if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
+        return runCatching {
+            val now = System.currentTimeMillis()
+            val expiresAt = when {
+                plan == SubscriptionPlan.FREE || status != SubscriptionStatus.ACTIVE -> 0L
+                durationDays <= 0 -> 0L
+                else -> now + durationDays.toLong() * 86_400_000L
+            }
+            val productId = when (plan) {
+                SubscriptionPlan.PRO_MONTHLY -> "zerotrace_pro_monthly"
+                SubscriptionPlan.PRO_YEARLY -> "zerotrace_pro_yearly"
+                SubscriptionPlan.FREE -> ""
+            }
+            val payload = mapOf(
+                "uid" to targetUid,
+                "plan" to plan.name,
+                "status" to status.name,
+                "source" to if (plan == SubscriptionPlan.FREE && status == SubscriptionStatus.ACTIVE) SubscriptionSource.NONE.name else SubscriptionSource.ADMIN_GRANT.name,
+                "productId" to productId,
+                "expiresAt" to expiresAt,
+                "updatedAt" to now,
+                "updatedBy" to currentUserId,
+                "note" to note.trim().take(240)
+            )
+            subscriptionsRef?.child(targetUid)?.setValue(payload)?.await()
+            logAdminAuditEvent(
+                targetUid = targetUid,
+                targetName = targetName,
+                action = "ADMIN_SUBSCRIPTION",
+                detail = "Set ${plan.label} (${status.label})" + if (note.isNotBlank()) " • ${note.take(80)}" else ""
+            )
+        }
+    }
+
+    suspend fun adminUpdateModeration(
+        targetUid: String,
+        targetName: String,
+        isSuspended: Boolean,
+        canSendMessages: Boolean,
+        canMakeCalls: Boolean,
+        canPostStatus: Boolean,
+        reason: String
+    ): Result<Unit> {
+        if (!isCurrentUserSuperAdmin) return Result.failure(IllegalStateException("Unauthorized"))
+        if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
+        return runCatching {
+            val existingForceTs = _adminModerationStates.value[targetUid]?.forceDisconnectAt ?: 0L
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "uid" to targetUid,
+                "isSuspended" to isSuspended,
+                "canSendMessages" to canSendMessages,
+                "canMakeCalls" to canMakeCalls,
+                "canPostStatus" to canPostStatus,
+                "forceDisconnectAt" to existingForceTs,
+                "reason" to reason.trim().take(300),
+                "updatedAt" to now,
+                "updatedBy" to currentUserId
+            )
+            moderationRef?.child(targetUid)?.setValue(payload)?.await()
+            logAdminAuditEvent(
+                targetUid = targetUid,
+                targetName = targetName,
+                action = "ADMIN_MODERATION",
+                detail = "suspended=$isSuspended, msg=$canSendMessages, call=$canMakeCalls, status=$canPostStatus"
+            )
+        }
+    }
+
+    suspend fun adminForceDisconnectUser(
+        targetUid: String,
+        targetName: String,
+        reason: String = "Session ended by Super Admin"
+    ): Result<Unit> {
+        if (!isCurrentUserSuperAdmin) return Result.failure(IllegalStateException("Unauthorized"))
+        if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
+        return runCatching {
+            val existing = _adminModerationStates.value[targetUid] ?: UserModerationState(uid = targetUid)
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "uid" to targetUid,
+                "isSuspended" to existing.isSuspended,
+                "canSendMessages" to existing.canSendMessages,
+                "canMakeCalls" to existing.canMakeCalls,
+                "canPostStatus" to existing.canPostStatus,
+                "forceDisconnectAt" to now,
+                "reason" to reason.trim().ifBlank { existing.reason }.take(300),
+                "updatedAt" to now,
+                "updatedBy" to currentUserId
+            )
+            moderationRef?.child(targetUid)?.setValue(payload)?.await()
+            logAdminAuditEvent(
+                targetUid = targetUid,
+                targetName = targetName,
+                action = "ADMIN_DISCONNECT",
+                detail = "Forced session disconnect ($reason)"
+            )
+        }
+    }
+
+    suspend fun adminUpdateReportStatus(
+        reportId: String,
+        status: ReportStatus,
+        adminNotes: String
+    ): Result<Unit> {
+        if (!isCurrentUserSuperAdmin) return Result.failure(IllegalStateException("Unauthorized"))
+        if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
+        return runCatching {
+            val now = System.currentTimeMillis()
+            val updates = mapOf(
+                "status" to status.name,
+                "adminNotes" to adminNotes.trim().take(400),
+                "resolvedAt" to if (status == ReportStatus.RESOLVED || status == ReportStatus.DISMISSED) now else 0L,
+                "resolvedBy" to currentUserId
+            )
+            reportsRef?.child(reportId)?.updateChildren(updates)?.await()
+            logAdminAuditEvent(
+                targetUid = currentUserId,
+                targetName = currentUserName,
+                action = "ADMIN_REPORT",
+                detail = "Report $reportId -> ${status.name}"
+            )
+        }
+    }
+
+    suspend fun adminUpdateSystemConfig(config: SystemConfig): Result<Unit> {
+        if (!isCurrentUserSuperAdmin) return Result.failure(IllegalStateException("Unauthorized"))
+        if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
+        return runCatching {
+            val now = System.currentTimeMillis()
+            val payload = mapOf(
+                "maintenanceMode" to config.maintenanceMode,
+                "maintenanceMessage" to config.maintenanceMessage.trim().take(400),
+                "announcementText" to config.announcementText.trim().take(400),
+                "announcementLevel" to config.announcementLevel.name,
+                "requireProForApp" to config.requireProForApp,
+                "updatedAt" to now,
+                "updatedBy" to currentUserId
+            )
+            systemConfigRef?.setValue(payload)?.await()
+            logAdminAuditEvent(
+                targetUid = currentUserId,
+                targetName = currentUserName,
+                action = "ADMIN_SYSTEM",
+                detail = "maintenance=${config.maintenanceMode}, requirePro=${config.requireProForApp}"
+            )
+        }
+    }
+
+    private fun logAdminAuditEvent(
+        targetUid: String,
+        targetName: String,
+        action: String,
+        detail: String
+    ) {
+        scope.launch {
+            runCatching {
+                val ref = activityRef?.push() ?: return@runCatching
+                val eventId = ref.key ?: UUID.randomUUID().toString()
+                val payload = mapOf(
+                    "id" to eventId.take(80),
+                    "uid" to targetUid.take(128),
+                    "userName" to targetName.ifBlank { "ZeroTrace User" }.take(120),
+                    "userHandle" to "SuperAdmin -> ${targetUid.take(12)}",
+                    "action" to action.take(40),
+                    "detail" to detail.take(240),
+                    "timestamp" to System.currentTimeMillis()
+                )
+                ref.setValue(payload).await()
+            }
+        }
+    }
+
+    private fun incrementUserStat(field: String) {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+        scope.launch {
+            runCatching {
+                if (!ensureDatabaseInitialized()) return@runCatching
+                val ref = userStatsRef?.child(uid) ?: return@runCatching
+                ref.updateChildren(
+                    mapOf(
+                        field to ServerValue.increment(1),
+                        "lastActiveAt" to System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseUserSubscriptionSnapshot(uid: String, snapshot: DataSnapshot): UserSubscription {
+        if (!snapshot.exists()) return UserSubscription(uid = uid)
+        val plan = runCatching {
+            SubscriptionPlan.valueOf(snapshot.child("plan").getValue(String::class.java) ?: SubscriptionPlan.FREE.name)
+        }.getOrDefault(SubscriptionPlan.FREE)
+        val status = runCatching {
+            SubscriptionStatus.valueOf(snapshot.child("status").getValue(String::class.java) ?: SubscriptionStatus.ACTIVE.name)
+        }.getOrDefault(SubscriptionStatus.ACTIVE)
+        val source = runCatching {
+            SubscriptionSource.valueOf(snapshot.child("source").getValue(String::class.java) ?: SubscriptionSource.NONE.name)
+        }.getOrDefault(SubscriptionSource.NONE)
+        return UserSubscription(
+            uid = uid,
+            plan = plan,
+            status = status,
+            source = source,
+            productId = snapshot.child("productId").getValue(String::class.java).orEmpty(),
+            expiresAt = snapshot.child("expiresAt").getValue(Long::class.java) ?: 0L,
+            updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
+            updatedBy = snapshot.child("updatedBy").getValue(String::class.java).orEmpty(),
+            note = snapshot.child("note").getValue(String::class.java).orEmpty()
+        )
+    }
+
+    private fun parseUserModerationSnapshot(uid: String, snapshot: DataSnapshot): UserModerationState {
+        if (!snapshot.exists()) return UserModerationState(uid = uid)
+        return UserModerationState(
+            uid = uid,
+            isSuspended = snapshot.child("isSuspended").getValue(Boolean::class.java) ?: false,
+            canSendMessages = snapshot.child("canSendMessages").getValue(Boolean::class.java) ?: true,
+            canMakeCalls = snapshot.child("canMakeCalls").getValue(Boolean::class.java) ?: true,
+            canPostStatus = snapshot.child("canPostStatus").getValue(Boolean::class.java) ?: true,
+            forceDisconnectAt = snapshot.child("forceDisconnectAt").getValue(Long::class.java) ?: 0L,
+            reason = snapshot.child("reason").getValue(String::class.java).orEmpty(),
+            updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
+            updatedBy = snapshot.child("updatedBy").getValue(String::class.java).orEmpty()
+        )
+    }
+
+    private fun parseAdminReportsSnapshot(snapshot: DataSnapshot): List<AbuseReport> {
+        val list = mutableListOf<AbuseReport>()
+        for (child in snapshot.children) {
+            val id = child.child("id").getValue(String::class.java) ?: child.key ?: continue
+            val status = runCatching {
+                ReportStatus.valueOf(child.child("status").getValue(String::class.java) ?: ReportStatus.OPEN.name)
+            }.getOrDefault(ReportStatus.OPEN)
+            list.add(
+                AbuseReport(
+                    id = id,
+                    reporterUid = child.child("reporterUid").getValue(String::class.java).orEmpty(),
+                    reporterName = child.child("reporterName").getValue(String::class.java).orEmpty().ifBlank { "ZeroTrace User" },
+                    reportedUid = child.child("reportedUid").getValue(String::class.java).orEmpty(),
+                    reportedName = child.child("reportedName").getValue(String::class.java).orEmpty().ifBlank { "ZeroTrace User" },
+                    reason = child.child("reason").getValue(String::class.java).orEmpty(),
+                    details = child.child("details").getValue(String::class.java).orEmpty(),
+                    messageId = child.child("messageId").getValue(String::class.java).orEmpty(),
+                    messagePreview = child.child("messagePreview").getValue(String::class.java).orEmpty(),
+                    status = status,
+                    adminNotes = child.child("adminNotes").getValue(String::class.java).orEmpty(),
+                    createdAt = child.child("createdAt").getValue(Long::class.java) ?: 0L,
+                    resolvedAt = child.child("resolvedAt").getValue(Long::class.java) ?: 0L,
+                    resolvedBy = child.child("resolvedBy").getValue(String::class.java).orEmpty()
+                )
+            )
+        }
+        return list.sortedByDescending { it.createdAt }
+    }
+
+    private fun parseUserStatsSnapshot(snapshot: DataSnapshot): UserMetadataStats {
+        return UserMetadataStats(
+            messagesSentCount = snapshot.child("messagesSentCount").getValue(Long::class.java) ?: 0L,
+            callsStartedCount = snapshot.child("callsStartedCount").getValue(Long::class.java) ?: 0L,
+            statusesPostedCount = snapshot.child("statusesPostedCount").getValue(Long::class.java) ?: 0L,
+            reportsSubmittedCount = snapshot.child("reportsSubmittedCount").getValue(Long::class.java) ?: 0L,
+            lastActiveAt = snapshot.child("lastActiveAt").getValue(Long::class.java) ?: 0L
+        )
+    }
+
+    private fun parseSystemConfigSnapshot(snapshot: DataSnapshot): SystemConfig {
+        if (!snapshot.exists()) return SystemConfig()
+        val level = runCatching {
+            AnnouncementLevel.valueOf(snapshot.child("announcementLevel").getValue(String::class.java) ?: AnnouncementLevel.INFO.name)
+        }.getOrDefault(AnnouncementLevel.INFO)
+        return SystemConfig(
+            maintenanceMode = snapshot.child("maintenanceMode").getValue(Boolean::class.java) ?: false,
+            maintenanceMessage = snapshot.child("maintenanceMessage").getValue(String::class.java)
+                ?.takeIf { it.isNotBlank() }
+                ?: "ZeroTrace is undergoing scheduled maintenance. Please check back shortly.",
+            announcementText = snapshot.child("announcementText").getValue(String::class.java).orEmpty(),
+            announcementLevel = level,
+            requireProForApp = snapshot.child("requireProForApp").getValue(Boolean::class.java) ?: false,
+            updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
+            updatedBy = snapshot.child("updatedBy").getValue(String::class.java).orEmpty()
+        )
     }
 
     private fun rebuildAdminUsersList() {
@@ -648,6 +1302,11 @@ class FirebaseRelayManager(
 
     fun logUserActivity(action: String, detail: String = "") {
         if (currentUserId.isBlank() || isCurrentUserSuperAdmin) return
+        when (action) {
+            "MESSAGE_SENT" -> incrementUserStat("messagesSentCount")
+            "CALL_STARTED" -> incrementUserStat("callsStartedCount")
+            "STATUS_POSTED" -> incrementUserStat("statusesPostedCount")
+        }
         scope.launch {
             try {
                 if (!ensureDatabaseInitialized()) return@launch
@@ -707,6 +1366,15 @@ class FirebaseRelayManager(
             if (ConnectApp.isInitialized) {
                 ConnectApp.instance.authManager.applyRemoteDiscoverability(uid, remote)
             }
+            syncDiscoveryIndexEntries(
+                uid = uid,
+                name = currentUserName,
+                phoneOrHandle = currentUserHandle,
+                email = currentUserEmail,
+                phoneNumber = currentUserPhone,
+                avatarSeed = currentUserAvatarSeed.ifBlank { uid },
+                settings = remote
+            )
             _searchRevision.value++
         }
     }
@@ -719,6 +1387,15 @@ class FirebaseRelayManager(
             if (!ensureDatabaseInitialized()) return@launch
             runCatching {
                 usersRef?.child(uid)?.child("discoverability")?.setValue(discoverabilityToMap(settings))?.await()
+                syncDiscoveryIndexEntries(
+                    uid = uid,
+                    name = currentUserName,
+                    phoneOrHandle = currentUserHandle,
+                    email = currentUserEmail,
+                    phoneNumber = currentUserPhone,
+                    avatarSeed = currentUserAvatarSeed.ifBlank { uid },
+                    settings = settings
+                )
                 logUserActivity("PRIVACY_UPDATED", "Updated discoverability to ${settings.visibility.name}")
             }.onFailure { err ->
                 Log.w(TAG, "Failed to sync discoverability: ${err.message}")
@@ -871,10 +1548,133 @@ class FirebaseRelayManager(
                 "discoverability" to discoverabilityToMap(disc)
             )
             usersRef?.child(uid)?.setValue(profileMap)
+            scope.launch {
+                syncDiscoveryIndexEntries(
+                    uid = uid,
+                    name = cleanName,
+                    phoneOrHandle = connectId,
+                    email = cleanEmail,
+                    phoneNumber = cleanPhone,
+                    avatarSeed = avatarSeed.take(128),
+                    settings = disc
+                )
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Directory publish error: ${e.message}")
         }
     }
+
+    private fun hashDiscoveryToken(prefix: String, normalizedValue: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$prefix:$normalizedValue".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun isValidEmailForDiscovery(value: String): Boolean {
+        val clean = value.trim().lowercase()
+        if (clean.length < 5 || clean.length > 160) return false
+        val atIdx = clean.indexOf('@')
+        if (atIdx <= 0) return false
+        val local = clean.substring(0, atIdx)
+        val domain = clean.substring(atIdx + 1)
+        if (local.isBlank() || domain.isBlank() || domain.startsWith('.') || domain.endsWith('.')) return false
+        return domain.contains('.') && !clean.any { it.isWhitespace() }
+    }
+
+    private suspend fun syncDiscoveryIndexEntries(
+        uid: String,
+        name: String,
+        phoneOrHandle: String,
+        email: String,
+        phoneNumber: String,
+        avatarSeed: String,
+        settings: DiscoverabilitySettings
+    ) {
+        if (!ensureDatabaseInitialized()) return
+        val cleanName = name.trim().ifBlank { "ZeroTrace User" }.take(120)
+        val usernameRaw = cleanName.removePrefix("@").trim().take(64)
+        val usernameLower = usernameRaw.lowercase()
+        val cleanEmail = email.trim().lowercase()
+        val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
+        val digits = cleanPhone.filter { it.isDigit() }
+        val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
+        val cleanAvatarSeed = avatarSeed.trim().ifBlank { uid }.take(128)
+
+        runCatching {
+            discoveryStatusRef?.child(uid)?.setValue(
+                mapOf(
+                    "uid" to uid,
+                    "displayName" to cleanName,
+                    "username" to usernameRaw,
+                    "avatarSeed" to cleanAvatarSeed,
+                    "visibility" to settings.visibility.name,
+                    "searchableByUsername" to settings.searchableByUsername,
+                    "searchableByEmail" to settings.searchableByEmail,
+                    "searchableByPhone" to settings.searchableByPhone,
+                    "contactDiscoveryEnabled" to settings.contactDiscoveryEnabled
+                )
+            )?.await()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to sync discoveryStatus: ${err.message}")
+        }
+
+        val desiredTokens = linkedSetOf<String>()
+        if (settings.visibility != DiscoverabilityVisibility.NOBODY) {
+            if (settings.searchableByUsername && usernameLower.length >= 3) {
+                desiredTokens += hashDiscoveryToken("username", usernameLower)
+                val handleClean = phoneOrHandle.trim().removePrefix("@").lowercase()
+                if (handleClean.length >= 3 && !handleClean.contains("@")) {
+                    desiredTokens += hashDiscoveryToken("username", handleClean)
+                }
+            }
+            if (settings.searchableByEmail && isValidEmailForDiscovery(cleanEmail)) {
+                desiredTokens += hashDiscoveryToken("email", cleanEmail)
+            }
+            if (settings.searchableByPhone && digits.length >= 7) {
+                desiredTokens += hashDiscoveryToken("phone", last10)
+                if (digits.length < 10) {
+                    desiredTokens += hashDiscoveryToken("phone_short", digits)
+                }
+            }
+            if (settings.contactDiscoveryEnabled) {
+                if (isValidEmailForDiscovery(cleanEmail)) {
+                    desiredTokens += hashDiscoveryToken("contact_email", cleanEmail)
+                }
+                if (digits.length >= 7) {
+                    desiredTokens += hashDiscoveryToken("contact_phone", last10)
+                    if (digits.length < 10) {
+                        desiredTokens += hashDiscoveryToken("contact_phone_short", digits)
+                    }
+                }
+            }
+        }
+
+        val prefsKey = "discovery_tokens_$uid"
+        val previousTokens = controlPrefs.getStringSet(prefsKey, emptySet()).orEmpty()
+        val staleTokens = previousTokens - desiredTokens
+        for (stale in staleTokens) {
+            runCatching { discoveryIndexRef?.child(stale)?.removeValue()?.await() }
+        }
+
+        if (settings.visibility != DiscoverabilityVisibility.NOBODY && desiredTokens.isNotEmpty()) {
+            val payload = mapOf(
+                "uid" to uid,
+                "displayName" to cleanName,
+                "username" to usernameRaw,
+                "avatarSeed" to cleanAvatarSeed,
+                "visibility" to settings.visibility.name
+            )
+            for (token in desiredTokens) {
+                runCatching { discoveryIndexRef?.child(token)?.setValue(payload)?.await() }
+                    .onFailure { err ->
+                        Log.w(TAG, "Discovery token write skipped ($token): ${err.message}")
+                    }
+            }
+        }
+        controlPrefs.edit().putStringSet(prefsKey, desiredTokens.toSet()).apply()
+    }
+
+    private class BackendEndpointUnavailableException(message: String) : IllegalStateException(message)
 
     private suspend fun getFirebaseIdToken(forceRefresh: Boolean = false): String {
         val user = FirebaseAuth.getInstance().currentUser
@@ -930,6 +1730,9 @@ class FirebaseRelayManager(
                     401 -> serverErr ?: "Unauthorized search request."
                     429 -> serverErr ?: "Too many discovery requests. Please wait a moment."
                     400 -> serverErr ?: "Invalid discovery query."
+                    404 -> throw BackendEndpointUnavailableException(
+                        serverErr ?: "Discovery backend unavailable (HTTP 404)."
+                    )
                     else -> serverErr ?: "Discovery backend unavailable (HTTP $code)."
                 }
                 throw IllegalStateException(message)
@@ -937,6 +1740,197 @@ class FirebaseRelayManager(
 
             if (body.isBlank()) JSONObject() else JSONObject(body)
         }
+
+    private suspend fun fetchVisibleAvatarForDiscovery(uid: String): String? {
+        return runCatching {
+            val snap = avatarsRef?.child(uid)?.get()?.await() ?: return null
+            if (!snap.exists()) return null
+            val base64 = snap.child("photoBase64").getValue(String::class.java)?.trim().orEmpty()
+            if (base64.isBlank()) {
+                if (repository.getContact(uid)?.isSaved != true) {
+                    LocalMediaManager.deletePeerAvatar(context, uid)
+                    _contactAvatarPhotos.value -= uid
+                }
+                null
+            } else {
+                val savedPath = LocalMediaManager.savePeerAvatarFromBase64(context, uid, base64)
+                if (savedPath != null) {
+                    _contactAvatarPhotos.value += (uid to savedPath)
+                }
+                savedPath
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun lookupDiscoveryTokenViaRtdb(
+        tokenHash: String,
+        matchedBy: String,
+        blockedIds: Set<String>
+    ): Contact? {
+        if (!ensureDatabaseInitialized()) return null
+        val snap = runCatching { discoveryIndexRef?.child(tokenHash)?.get()?.await() }.getOrNull()
+            ?: return null
+        if (!snap.exists()) return null
+        val uid = snap.child("uid").getValue(String::class.java)?.trim().orEmpty()
+        if (uid.isBlank() || uid == currentUserId || uid in blockedIds) return null
+
+        val displayName = snap.child("displayName").getValue(String::class.java)?.trim()
+            ?.ifBlank { "ZeroTrace User" } ?: "ZeroTrace User"
+        val username = snap.child("username").getValue(String::class.java)?.trim()
+            ?.removePrefix("@").orEmpty()
+        val avatarSeed = snap.child("avatarSeed").getValue(String::class.java)?.trim()
+            ?.ifBlank { uid } ?: uid
+
+        fetchVisibleAvatarForDiscovery(uid)
+
+        val matchHint = when (matchedBy) {
+            "USERNAME" -> "Matched by username"
+            "EMAIL" -> "Matched by email"
+            "PHONE" -> "Matched by phone"
+            "CONTACT_DISCOVERY" -> "Matched via contacts"
+            else -> "Discoverable user"
+        }
+        val safeHandle = if (username.isNotBlank()) "@$username" else "ZeroTrace ID • ${uid.take(8)}"
+
+        return Contact(
+            id = uid,
+            name = displayName,
+            phoneOrHandle = safeHandle,
+            email = "",
+            phoneNumber = "",
+            statusMessage = matchHint,
+            avatarSeed = avatarSeed,
+            isOnline = false,
+            isSaved = false,
+            isBlocked = false
+        )
+    }
+
+    private suspend fun searchUsersViaRtdbIndex(
+        rawQuery: String,
+        channel: DiscoverySearchChannel
+    ): List<Contact> {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val digits = trimmed.filter { it.isDigit() }
+        val hasOnlyPhoneChars = trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+        val looksLikePhone = digits.length >= 7 && hasOnlyPhoneChars
+        val looksLikeEmail = trimmed.contains("@") && !trimmed.startsWith("@")
+
+        val resolvedChannel = when (channel) {
+            DiscoverySearchChannel.EMAIL -> {
+                if (!isValidEmailForDiscovery(trimmed)) throw IllegalArgumentException("Enter a complete email address.")
+                DiscoverySearchChannel.EMAIL
+            }
+            DiscoverySearchChannel.PHONE -> {
+                if (!looksLikePhone) throw IllegalArgumentException("Enter at least 7 phone digits.")
+                DiscoverySearchChannel.PHONE
+            }
+            DiscoverySearchChannel.USERNAME -> {
+                val uname = trimmed.removePrefix("@").trim().lowercase()
+                if (uname.length < 3 || uname.contains("@")) {
+                    throw IllegalArgumentException("Username must be at least 3 characters.")
+                }
+                DiscoverySearchChannel.USERNAME
+            }
+            DiscoverySearchChannel.CONTACT_DISCOVERY, DiscoverySearchChannel.AUTO -> when {
+                looksLikeEmail -> {
+                    if (!isValidEmailForDiscovery(trimmed)) throw IllegalArgumentException("Enter a complete email address.")
+                    DiscoverySearchChannel.EMAIL
+                }
+                looksLikePhone -> DiscoverySearchChannel.PHONE
+                hasOnlyPhoneChars && digits.isNotEmpty() ->
+                    throw IllegalArgumentException("Enter at least 7 phone digits.")
+                else -> {
+                    val uname = trimmed.removePrefix("@").trim().lowercase()
+                    if (uname.length < 3) {
+                        throw IllegalArgumentException("Enter at least 3 characters, a valid email, or 7+ phone digits.")
+                    }
+                    DiscoverySearchChannel.USERNAME
+                }
+            }
+        }
+
+        val tokensToQuery = when (resolvedChannel) {
+            DiscoverySearchChannel.EMAIL -> listOf(hashDiscoveryToken("email", trimmed.lowercase()))
+            DiscoverySearchChannel.PHONE -> buildList {
+                val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
+                add(hashDiscoveryToken("phone", last10))
+                if (digits.length < 10) add(hashDiscoveryToken("phone_short", digits))
+            }
+            DiscoverySearchChannel.USERNAME -> listOf(
+                hashDiscoveryToken("username", trimmed.removePrefix("@").trim().lowercase())
+            )
+            else -> emptyList()
+        }
+
+        val blockedIds = repository.getBlockedContactIds()
+        val matches = LinkedHashMap<String, Contact>()
+        for (token in tokensToQuery) {
+            val hit = lookupDiscoveryTokenViaRtdb(token, resolvedChannel.name, blockedIds)
+            if (hit != null) matches[hit.id] = hit
+        }
+        return matches.values.toList()
+    }
+
+    private suspend fun discoverContactsViaRtdbIndex(
+        identifiers: List<Pair<String, String>>,
+        blockedIds: Set<String>
+    ): List<Contact> = coroutineScope {
+        val uniqueTokens = linkedSetOf<String>()
+        for ((type, rawValue) in identifiers) {
+            val cleanVal = rawValue.trim()
+            if (cleanVal.isBlank()) continue
+            when (type.trim().uppercase()) {
+                "EMAIL" -> if (isValidEmailForDiscovery(cleanVal)) {
+                    uniqueTokens += hashDiscoveryToken("contact_email", cleanVal.lowercase())
+                }
+                "PHONE" -> {
+                    val digits = cleanVal.filter { it.isDigit() }
+                    if (digits.length >= 7) {
+                        val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
+                        uniqueTokens += hashDiscoveryToken("contact_phone", last10)
+                        if (digits.length < 10) {
+                            uniqueTokens += hashDiscoveryToken("contact_phone_short", digits)
+                        }
+                    }
+                }
+            }
+            if (uniqueTokens.size >= 600) break
+        }
+
+        val combined = LinkedHashMap<String, Contact>()
+        uniqueTokens.chunked(40).forEach { batch ->
+            val hits = batch.map { token ->
+                async { lookupDiscoveryTokenViaRtdb(token, "CONTACT_DISCOVERY", blockedIds) }
+            }.awaitAll()
+            hits.filterNotNull().forEach { contact ->
+                combined[contact.id] = contact
+            }
+        }
+        combined.values.toList()
+    }
+
+    private suspend fun verifyTargetDiscoverableViaRtdb(
+        targetUid: String,
+        channel: DiscoverySearchChannel
+    ): Boolean {
+        if (!ensureDatabaseInitialized()) return false
+        val snap = runCatching { discoveryStatusRef?.child(targetUid)?.get()?.await() }.getOrNull()
+            ?: return false
+        if (!snap.exists()) return false
+        val visibility = snap.child("visibility").getValue(String::class.java).orEmpty()
+        if (visibility == DiscoverabilityVisibility.NOBODY.name) return false
+        val channelAllowed = when (channel) {
+            DiscoverySearchChannel.EMAIL -> snap.child("searchableByEmail").getValue(Boolean::class.java) ?: false
+            DiscoverySearchChannel.PHONE -> snap.child("searchableByPhone").getValue(Boolean::class.java) ?: false
+            DiscoverySearchChannel.CONTACT_DISCOVERY -> snap.child("contactDiscoveryEnabled").getValue(Boolean::class.java) ?: false
+            DiscoverySearchChannel.USERNAME, DiscoverySearchChannel.AUTO -> snap.child("searchableByUsername").getValue(Boolean::class.java) ?: false
+        }
+        if (!channelAllowed) return false
+        fetchVisibleAvatarForDiscovery(targetUid)
+        return true
+    }
 
     private suspend fun parseSanitizedDiscoveryResults(json: JSONObject, blockedIds: Set<String>): List<Contact> {
         val arr = json.optJSONArray("results") ?: return emptyList()
@@ -988,9 +1982,8 @@ class FirebaseRelayManager(
     }
 
     /**
-     * Backend-enforced discovery search via Cloud Functions.
-     * Never queries /users directly from client, never caches unapproved profiles,
-     * and never returns phone numbers or email addresses in search results.
+     * Backend-enforced discovery search via Cloud Functions with privacy-preserving RTDB
+     * hashed-index fallback when Cloud Functions endpoints return HTTP 404.
      */
     suspend fun searchUsersByEmailOrPhone(
         rawQuery: String,
@@ -1003,36 +1996,44 @@ class FirebaseRelayManager(
             .put("query", query)
             .put("channel", channel.name)
 
-        val response = postJsonToBackend("searchDiscoverableUsers", payload)
-        val blockedIds = repository.getBlockedContactIds()
-        val results = parseSanitizedDiscoveryResults(response, blockedIds)
+        val results = try {
+            val response = postJsonToBackend("searchDiscoverableUsers", payload)
+            val blockedIds = repository.getBlockedContactIds()
+            parseSanitizedDiscoveryResults(response, blockedIds)
+        } catch (_: BackendEndpointUnavailableException) {
+            searchUsersViaRtdbIndex(query, channel)
+        }
         logUserActivity("USER_SEARCH", "Backend discovery (${channel.name}, ${results.size} match)")
         return results
     }
 
     /**
-     * Batch contact-based discovery via Cloud Functions.
-     * Respects recipient visibility, contactDiscoveryEnabled, and bidirectional blocks.
+     * Batch contact-based discovery via Cloud Functions with privacy-preserving RTDB
+     * hashed-index fallback when Cloud Functions endpoints return HTTP 404.
      */
     suspend fun discoverContactsFromAddressBook(identifiers: List<Pair<String, String>>): List<Contact> {
         if (identifiers.isEmpty()) return emptyList()
         val blockedIds = repository.getBlockedContactIds()
         val combined = LinkedHashMap<String, Contact>()
 
-        identifiers.chunked(50).forEach { chunk ->
-            val arr = JSONArray()
-            chunk.forEach { (type, value) ->
-                if (value.isNotBlank()) {
-                    arr.put(JSONObject().put("type", type).put("value", value.trim()))
+        try {
+            identifiers.chunked(50).forEach { chunk ->
+                val arr = JSONArray()
+                chunk.forEach { (type, value) ->
+                    if (value.isNotBlank()) {
+                        arr.put(JSONObject().put("type", type).put("value", value.trim()))
+                    }
+                }
+                if (arr.length() == 0) return@forEach
+                val response = postJsonToBackend("discoverContacts", JSONObject().put("identifiers", arr))
+                parseSanitizedDiscoveryResults(response, blockedIds).forEach { c ->
+                    combined[c.id] = c
                 }
             }
-            if (arr.length() == 0) return@forEach
-            val response = postJsonToBackend("discoverContacts", JSONObject().put("identifiers", arr))
-            parseSanitizedDiscoveryResults(response, blockedIds).forEach { c ->
-                combined[c.id] = c
-            }
+            return combined.values.toList()
+        } catch (_: BackendEndpointUnavailableException) {
+            return discoverContactsViaRtdbIndex(identifiers, blockedIds)
         }
-        return combined.values.toList()
     }
 
     /**
@@ -1045,25 +2046,29 @@ class FirebaseRelayManager(
     ): Boolean {
         if (targetUid.isBlank() || targetUid == currentUserId) return false
         if (targetUid in repository.getBlockedContactIds()) return false
-        val payload = JSONObject()
-            .put("targetUid", targetUid)
-            .put("channel", channel.name)
-        val response = postJsonToBackend("verifyDiscoverableTarget", payload)
-        val discoverable = response.optBoolean("discoverable", false)
-        val profile = response.optJSONObject("profile")
-        val avatarBase64 = profile?.optString("avatarPhotoBase64")?.trim().orEmpty()
-        if (!discoverable || avatarBase64.isBlank()) {
-            if (repository.getContact(targetUid)?.isSaved != true) {
-                LocalMediaManager.deletePeerAvatar(context, targetUid)
-                _contactAvatarPhotos.value -= targetUid
+        return try {
+            val payload = JSONObject()
+                .put("targetUid", targetUid)
+                .put("channel", channel.name)
+            val response = postJsonToBackend("verifyDiscoverableTarget", payload)
+            val discoverable = response.optBoolean("discoverable", false)
+            val profile = response.optJSONObject("profile")
+            val avatarBase64 = profile?.optString("avatarPhotoBase64")?.trim().orEmpty()
+            if (!discoverable || avatarBase64.isBlank()) {
+                if (repository.getContact(targetUid)?.isSaved != true) {
+                    LocalMediaManager.deletePeerAvatar(context, targetUid)
+                    _contactAvatarPhotos.value -= targetUid
+                }
+            } else {
+                val savedPath = LocalMediaManager.savePeerAvatarFromBase64(context, targetUid, avatarBase64)
+                if (savedPath != null) {
+                    _contactAvatarPhotos.value += (targetUid to savedPath)
+                }
             }
-        } else {
-            val savedPath = LocalMediaManager.savePeerAvatarFromBase64(context, targetUid, avatarBase64)
-            if (savedPath != null) {
-                _contactAvatarPhotos.value += (targetUid to savedPath)
-            }
+            discoverable
+        } catch (_: BackendEndpointUnavailableException) {
+            verifyTargetDiscoverableViaRtdb(targetUid, channel)
         }
-        return discoverable
     }
 
     fun refreshPresenceVisibility() {
@@ -1349,6 +2354,10 @@ class FirebaseRelayManager(
         if (isDemoContact(recipientId)) {
             return
         }
+        val mod = _currentUserModeration.value
+        if (mod.isSuspended || !mod.canSendMessages) {
+            return
+        }
         scope.launch {
             try {
                 if (currentUserId.isBlank()) return@launch
@@ -1391,6 +2400,11 @@ class FirebaseRelayManager(
     private fun errorMessage(e: Exception): String = e.message ?: "unknown"
 
     fun sendTransitMessage(message: Message, recipientId: String) {
+        val mod = _currentUserModeration.value
+        if (mod.isSuspended || !mod.canSendMessages) {
+            Log.w(TAG, "Blocked sendTransitMessage due to moderation restriction")
+            return
+        }
         scope.launch {
             try {
                 // For built-in local demo contacts, simulate SENT -> DELIVERED -> READ + smart auto-reply
@@ -1552,6 +2566,11 @@ class FirebaseRelayManager(
      * Unsaved users never receive the status payload.
      */
     fun publishStatusToSavedContacts(status: StatusItem) {
+        val mod = _currentUserModeration.value
+        if (mod.isSuspended || !mod.canPostStatus) {
+            Log.w(TAG, "Blocked publishStatusToSavedContacts due to moderation restriction")
+            return
+        }
         scope.launch {
             try {
                 ensureDatabaseInitialized()

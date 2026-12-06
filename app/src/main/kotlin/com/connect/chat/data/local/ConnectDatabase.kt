@@ -978,6 +978,33 @@ class ConnectDatabase(
         notifyChanged()
     }
 
+    suspend fun deleteCallRecord(callId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.delete(TABLE_CALL_RECORDS, "id = ?", arrayOf(callId))
+        notifyChanged()
+    }
+
+    suspend fun deleteCallRecords(callIds: Collection<String>): Unit = withContext(ioDispatcher) {
+        if (callIds.isEmpty()) return@withContext
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in callIds) {
+                db.delete(TABLE_CALL_RECORDS, "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    suspend fun clearAllCallRecords(): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.delete(TABLE_CALL_RECORDS, null, null)
+        notifyChanged()
+    }
+
     // --- Status Updates (24h, Saved Contacts Only) ---
 
     suspend fun saveStatus(status: StatusItem): Unit = withContext(ioDispatcher) {

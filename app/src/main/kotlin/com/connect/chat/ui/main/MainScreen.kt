@@ -125,12 +125,14 @@ import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.data.local.models.StorageStats
+import android.widget.Toast
 import com.connect.chat.ui.calls.CallsTabContent
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.NewChatSheetMode
 import com.connect.chat.ui.common.NewConversationBottomSheet
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
+import com.connect.chat.ui.common.SystemAnnouncementBanner
 import com.connect.chat.ui.components.EmptyChatsState
 import com.connect.chat.ui.components.ZeroTraceBottomNav
 import com.connect.chat.ui.components.ZeroTraceBrandMark
@@ -138,6 +140,7 @@ import com.connect.chat.ui.components.ZeroTraceFab
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.settings.SettingsTabContent
 import com.connect.chat.ui.status.StatusTabContent
+import com.connect.chat.ui.subscription.ProUpgradeSheet
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalReduceMotion
@@ -191,8 +194,14 @@ fun MainScreen(
         initialValue = StorageStats(0, 0, 0, 0L, 0L)
     )
     val firebaseStatus by relayManager.connectionStatus.collectAsStateWithLifecycle()
+    val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
+    val userModeration by relayManager.currentUserModeration.collectAsStateWithLifecycle()
+    val systemConfig by relayManager.systemConfig.collectAsStateWithLifecycle()
+    val isProActive = userSubscription.isProActive()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var proUpgradeFeature by remember { mutableStateOf<String?>(null) }
+    var dismissedAnnouncementKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
             selectedTabIndex = requestedTab.coerceIn(0, 4)
@@ -242,6 +251,14 @@ fun MainScreen(
     }
 
     fun runWithCallPermissions(callType: CallType, action: () -> Unit) {
+        if (!userModeration.canMakeCalls) {
+            Toast.makeText(context, "Calling has been restricted by an administrator.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (callType == CallType.VIDEO && !isProActive) {
+            proUpgradeFeature = "HD Video Calling"
+            return
+        }
         val granted = if (callType == CallType.VIDEO) {
             PermissionUtils.hasVideoCallPermissions(context)
         } else {
@@ -258,6 +275,14 @@ fun MainScreen(
             }
             callPermissionLauncher.launch(perms)
         }
+    }
+
+    proUpgradeFeature?.let { feature ->
+        ProUpgradeSheet(
+            featureName = feature,
+            subscription = userSubscription,
+            onDismiss = { proUpgradeFeature = null }
+        )
     }
 
     if (permissionMissingMessage != null) {
@@ -582,11 +607,20 @@ fun MainScreen(
                 }
             }
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                val annKey = "${systemConfig.updatedAt}_${systemConfig.announcementText}"
+                if (systemConfig.announcementText.isNotBlank() && dismissedAnnouncementKey != annKey) {
+                    SystemAnnouncementBanner(
+                        text = systemConfig.announcementText,
+                        level = systemConfig.announcementLevel,
+                        onDismiss = { dismissedAnnouncementKey = annKey }
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val enterMs = if (reduceMotion) 0 else 240
                 val exitMs = if (reduceMotion) 0 else 150
                 AnimatedContent(
@@ -655,6 +689,7 @@ fun MainScreen(
                                 contactAvatarPhotos = contactAvatarPhotos,
                                 savedContactsCount = savedContactsCount,
                                 statuses = statuses,
+                                canPostStatus = userModeration.canPostStatus,
                                 openCreatorTrigger = openStatusCreatorTrigger,
                                 onCreateTextStatus = { text, bgHex ->
                                     val item = repository.createMyStatus(
@@ -724,10 +759,30 @@ fun MainScreen(
                             onNewCall = {
                                 sheetInitialMode = NewChatSheetMode.NEW_CONVERSATION
                                 showNewChatSheet = true
+                            },
+                            onDeleteCall = { record ->
+                                scope.launch {
+                                    repository.deleteCallRecord(record.id)
+                                    Toast.makeText(context, "Call log deleted", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onDeleteSelectedCalls = { ids ->
+                                scope.launch {
+                                    repository.deleteCallRecords(ids)
+                                    Toast.makeText(context, "Deleted ${ids.size} call log(s)", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onClearAllCalls = {
+                                scope.launch {
+                                    repository.clearAllCallRecords()
+                                    Toast.makeText(context, "Call history cleared", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                         3 -> VaultTabContent(
                             storageStats = storageStats,
+                            isProActive = isProActive,
+                            onUpgradeToPro = { proUpgradeFeature = "Encrypted Media & File Vault" },
                             onClearCache = { scope.launch { repository.clearDeviceData() } },
                             onReseedSampleData = { scope.launch { repository.seedSampleData() } }
                         )
@@ -774,6 +829,7 @@ fun MainScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
@@ -147,9 +148,11 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.ui.common.AbuseReportDialog
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
+import com.connect.chat.ui.subscription.ProUpgradeSheet
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectCheckmarkGray
 import com.connect.chat.ui.theme.ConnectIncomingBubbleDark
@@ -206,6 +209,9 @@ fun ChatDetailScreen(
     val incomingDrafts by relayManager.incomingLiveDrafts.collectAsStateWithLifecycle()
     val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
     val contactAvatarPhotos by relayManager.contactAvatarPhotos.collectAsStateWithLifecycle()
+    val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
+    val userModeration by relayManager.currentUserModeration.collectAsStateWithLifecycle()
+    val isProActive = userSubscription.isProActive()
     val incomingLiveDraft = incomingDrafts[contactId]
     val livePresence = contactPresence[contactId]
     val isContactOnline = livePresence?.isOnline ?: false
@@ -252,8 +258,15 @@ fun ChatDetailScreen(
     var selectedMessageForOptions by remember { mutableStateOf<Message?>(null) }
     var isOptimizingMedia by remember { mutableStateOf(false) }
     var playingVideoMessageId by remember { mutableStateOf<String?>(null) }
+    var proUpgradeFeature by remember { mutableStateOf<String?>(null) }
+    var reportTargetMessage by remember { mutableStateOf<Message?>(null) }
+    var showReportContactDialog by remember { mutableStateOf(false) }
 
     fun commitTextMessage(rawText: String) {
+        if (!userModeration.canSendMessages) {
+            Toast.makeText(context, "Messaging is restricted by an administrator.", Toast.LENGTH_SHORT).show()
+            return
+        }
         val textToSend = rawText.trim()
         if (textToSend.isEmpty()) return
         inputText = ""
@@ -270,6 +283,10 @@ fun ChatDetailScreen(
     }
 
     fun sendStoredMedia(info: StoredMediaInfo, isVoiceRecording: Boolean = false) {
+        if (!userModeration.canSendMessages) {
+            Toast.makeText(context, "Messaging is restricted by an administrator.", Toast.LENGTH_SHORT).show()
+            return
+        }
         val snippet = when (info.messageType) {
             MessageType.IMAGE -> "🖼️ Photo: ${info.fileName} (${LocalMediaManager.formatFileSize(info.sizeBytes)})"
             MessageType.VIDEO -> "🎬 Video: ${info.fileName} (${LocalMediaManager.formatDuration(info.durationSeconds)})"
@@ -366,6 +383,10 @@ fun ChatDetailScreen(
     }
 
     fun toggleRealtimeMode(enable: Boolean) {
+        if (enable && !isProActive) {
+            proUpgradeFeature = "Real-Time Live Text"
+            return
+        }
         if (!enable && inputText.isNotBlank() && isContactSaved) {
             commitTextMessage(inputText)
         } else if (!enable) {
@@ -750,6 +771,68 @@ fun ChatDetailScreen(
         )
     }
 
+    proUpgradeFeature?.let { feature ->
+        ProUpgradeSheet(
+            featureName = feature,
+            subscription = userSubscription,
+            onDismiss = { proUpgradeFeature = null }
+        )
+    }
+
+    reportTargetMessage?.let { targetMsg ->
+        val previewText = when (targetMsg.type) {
+            MessageType.TEXT -> targetMsg.content
+            else -> "[${targetMsg.type.name}] ${targetMsg.mediaFileName ?: targetMsg.content}"
+        }
+        AbuseReportDialog(
+            reportedName = contactName,
+            messagePreview = previewText,
+            onDismiss = { reportTargetMessage = null },
+            onSubmit = { reason, details ->
+                reportTargetMessage = null
+                scope.launch {
+                    val res = relayManager.submitAbuseReport(
+                        reportedUid = contactId,
+                        reportedName = contactName,
+                        reason = reason,
+                        details = details,
+                        messageId = targetMsg.id,
+                        messagePreview = previewText
+                    )
+                    Toast.makeText(
+                        context,
+                        if (res.isSuccess) "Report submitted to moderators." else "Failed to submit report: ${res.exceptionOrNull()?.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        )
+    }
+
+    if (showReportContactDialog) {
+        AbuseReportDialog(
+            reportedName = contactName,
+            messagePreview = null,
+            onDismiss = { showReportContactDialog = false },
+            onSubmit = { reason, details ->
+                showReportContactDialog = false
+                scope.launch {
+                    val res = relayManager.submitAbuseReport(
+                        reportedUid = contactId,
+                        reportedName = contactName,
+                        reason = reason,
+                        details = details
+                    )
+                    Toast.makeText(
+                        context,
+                        if (res.isSuccess) "Account report submitted to moderators." else "Failed to submit report: ${res.exceptionOrNull()?.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        )
+    }
+
     if (showDisappearingTimerDialog) {
         AlertDialog(
             onDismissRequest = { showDisappearingTimerDialog = false },
@@ -959,6 +1042,20 @@ fun ChatDetailScreen(
                     }
                 )
 
+                // Report message to moderators (explicit user submission)
+                if (targetMsg.type != MessageType.SYSTEM) {
+                    MessageOptionRow(
+                        icon = Icons.Default.Flag,
+                        label = "Report Message",
+                        subtitle = "Send only this selected message to moderators",
+                        tint = tokens.warning,
+                        onClick = {
+                            selectedMessageForOptions = null
+                            reportTargetMessage = targetMsg
+                        }
+                    )
+                }
+
                 // Delete for everyone (all)
                 if (isOutgoingTarget && targetMsg.type != MessageType.SYSTEM) {
                     MessageOptionRow(
@@ -1072,6 +1169,14 @@ fun ChatDetailScreen(
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable(enabled = isContactSaved) {
+                                        if (!userModeration.canMakeCalls) {
+                                            Toast.makeText(context, "Calling is restricted by an administrator.", Toast.LENGTH_LONG).show()
+                                            return@clickable
+                                        }
+                                        if (!isProActive) {
+                                            proUpgradeFeature = "HD Video Calling"
+                                            return@clickable
+                                        }
                                         if (PermissionUtils.hasVideoCallPermissions(context)) {
                                             callManager.startCall(contactId, contactName, contactId, CallType.VIDEO)
                                             onStartVideoCall()
@@ -1097,6 +1202,10 @@ fun ChatDetailScreen(
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable(enabled = isContactSaved) {
+                                        if (!userModeration.canMakeCalls) {
+                                            Toast.makeText(context, "Calling is restricted by an administrator.", Toast.LENGTH_LONG).show()
+                                            return@clickable
+                                        }
                                         if (PermissionUtils.hasMicPermission(context)) {
                                             callManager.startCall(contactId, contactName, contactId, CallType.AUDIO)
                                             onStartAudioCall()
@@ -1162,7 +1271,11 @@ fun ChatDetailScreen(
                                         },
                                         onClick = {
                                             showMoreMenu = false
-                                            showDisappearingTimerDialog = true
+                                            if (isProActive) {
+                                                showDisappearingTimerDialog = true
+                                            } else {
+                                                proUpgradeFeature = "Disappearing Messages Timer"
+                                            }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1200,6 +1313,16 @@ fun ChatDetailScreen(
                                         onClick = {
                                             showMoreMenu = false
                                             showLockPinDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Report Contact", color = tokens.warning) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Flag, contentDescription = null, tint = tokens.warning)
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showReportContactDialog = true
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1648,8 +1771,31 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Bottom Input Bar / Recording Bar / Save ID Banner
-            if (!isContactSaved) {
+            // Bottom Input Bar / Recording Bar / Save ID Banner / Moderation Lock
+            if (!userModeration.canSendMessages) {
+                Surface(
+                    color = tokens.error.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, tokens.error.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Block, contentDescription = null, tint = tokens.error, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Messaging restricted by administrator${userModeration.reason.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "."}",
+                            fontSize = 12.5.sp,
+                            color = tokens.primaryText
+                        )
+                    }
+                }
+            } else if (!isContactSaved) {
                 Surface(
                     color = glassHeaderColor(isDark),
                     border = BorderStroke(0.5.dp, glassBorderBrush(isDark)),

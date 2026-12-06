@@ -2,6 +2,7 @@ package com.connect.chat
 
 import android.Manifest
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.CubicBezierEasing
@@ -40,14 +41,19 @@ import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.firebase.IncomingCallEvent
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
+import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.admin.SuperAdminScreen
 import com.connect.chat.ui.auth.AuthScreen
 import com.connect.chat.ui.call.AudioCallScreen
+import com.connect.chat.ui.call.CallPipView
+import com.connect.chat.ui.call.FloatingCallBubble
 import com.connect.chat.ui.call.VideoCallScreen
 import com.connect.chat.ui.chat.ChatDetailScreen
+import com.connect.chat.ui.common.AccountSuspendedScreen
 import com.connect.chat.ui.common.AppLockGateScreen
 import com.connect.chat.ui.common.IncomingCallDialog
+import com.connect.chat.ui.common.MaintenanceModeScreen
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.main.MainScreen
 import com.connect.chat.ui.privacy.DevicePrivacyInfoScreen
@@ -56,21 +62,43 @@ import com.connect.chat.ui.profile.ProfileScreen
 import com.connect.chat.ui.search.GlobalSearchScreen
 import com.connect.chat.ui.settings.BlockedContactsScreen
 import com.connect.chat.ui.settings.StorageManagementScreen
+import com.connect.chat.ui.subscription.ProSubscriptionGateScreen
+import com.connect.chat.ui.subscription.ProUpgradeSheet
 import com.connect.chat.ui.theme.LocalReduceMotion
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import kotlinx.coroutines.launch
 
 @Composable
-fun MainNavigation() {
+fun MainNavigation(
+  isInPipMode: Boolean = false,
+  onEnterCallPip: (() -> Unit)? = null
+) {
   val context = LocalContext.current
   val app = ConnectApp.instance
   val authState by app.authManager.authState.collectAsStateWithLifecycle()
   val isAppLocked by app.appLockManager.isAppLocked.collectAsStateWithLifecycle()
+  val activeCall by app.callManager.currentCall.collectAsStateWithLifecycle()
+  val remoteVideoTrack by app.callManager.remoteVideoTrackFlow.collectAsStateWithLifecycle()
+  val localVideoTrack by app.callManager.localVideoTrackFlow.collectAsStateWithLifecycle()
+  val contactAvatarPhotos by app.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
   val incomingCallEvent by app.firebaseRelay.incomingCall.collectAsStateWithLifecycle()
   val pendingNavTarget by app.pendingNavTarget.collectAsStateWithLifecycle()
+  val userSubscription by app.firebaseRelay.currentUserSubscription.collectAsStateWithLifecycle()
+  val userModeration by app.firebaseRelay.currentUserModeration.collectAsStateWithLifecycle()
+  val systemConfig by app.firebaseRelay.systemConfig.collectAsStateWithLifecycle()
+  val forcedDisconnectAt by app.firebaseRelay.forcedDisconnectEvent.collectAsStateWithLifecycle()
   val reduceMotion = LocalReduceMotion.current
   val tokens = LocalZeroTraceTokens.current
   val scope = rememberCoroutineScope()
+
+  LaunchedEffect(forcedDisconnectAt) {
+    if (forcedDisconnectAt != null) {
+      app.firebaseRelay.consumeForcedDisconnectEvent()
+      Toast.makeText(context, "Your session was disconnected by an administrator.", Toast.LENGTH_LONG).show()
+      app.firebaseRelay.onUserSignedOut()
+      app.authManager.signOut()
+    }
+  }
 
   when (val currentAuth = authState) {
     AuthState.Loading -> {
@@ -90,6 +118,47 @@ fun MainNavigation() {
         )
         return
       }
+
+      if (systemConfig.maintenanceMode) {
+        MaintenanceModeScreen(
+          config = systemConfig,
+          onRefresh = { app.firebaseRelay.refreshCurrentUserControlState() },
+          onSignOut = {
+            app.firebaseRelay.onUserSignedOut()
+            app.authManager.signOut()
+          }
+        )
+        return
+      }
+
+      if (userModeration.isSuspended) {
+        LaunchedEffect(Unit) {
+          ConnectBackgroundService.stop(context)
+        }
+        AccountSuspendedScreen(
+          moderation = userModeration,
+          onRefresh = { app.firebaseRelay.refreshCurrentUserControlState() },
+          onSignOut = {
+            app.firebaseRelay.onUserSignedOut()
+            app.authManager.signOut()
+          }
+        )
+        return
+      }
+
+      if (systemConfig.requireProForApp && !userSubscription.isProActive()) {
+        ProSubscriptionGateScreen(
+          userDisplayName = currentAuth.displayName,
+          userEmailOrHandle = currentAuth.email ?: currentAuth.phoneNumber ?: currentAuth.uid,
+          subscription = userSubscription,
+          onSignOut = {
+            app.firebaseRelay.onUserSignedOut()
+            app.authManager.signOut()
+          }
+        )
+        return
+      }
+
       var hasRequestedNotifPerm by rememberSaveable { mutableStateOf(false) }
       val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -108,7 +177,8 @@ fun MainNavigation() {
         }
       }
 
-      if (isAppLocked) {
+      val hasLiveCall = activeCall != null && activeCall?.callState != CallState.ENDED
+      if (isAppLocked && !isInPipMode && !hasLiveCall) {
         val navTarget = pendingNavTarget
         if (navTarget !is NotificationNavTarget.AnswerIncomingCall &&
           navTarget !is NotificationNavTarget.OpenActiveCall
@@ -126,6 +196,15 @@ fun MainNavigation() {
       var pendingOutboundCall by remember { mutableStateOf<Pair<Contact, CallType>?>(null) }
       var permissionMissingMessage by remember { mutableStateOf<String?>(null) }
       var requestedMainTab by remember { mutableStateOf<Int?>(null) }
+      var showSearchProSheet by remember { mutableStateOf(false) }
+
+      if (showSearchProSheet) {
+        ProUpgradeSheet(
+          subscription = userSubscription,
+          featureName = "HD Video Calls",
+          onDismiss = { showSearchProSheet = false }
+        )
+      }
 
       fun acceptCallWithPermissions(call: IncomingCallEvent) {
         app.notificationManager.dismissIncomingCallAlert()
@@ -223,6 +302,7 @@ fun MainNavigation() {
               AudioCall(target.contactId, target.contactName)
             }
             if (backStack.lastOrNull() != dest) {
+              backStack.removeAll { it is AudioCall || it is VideoCall }
               backStack.add(dest)
             }
           }
@@ -288,68 +368,105 @@ fun MainNavigation() {
       val enterMs = if (reduceMotion) 0 else 280
       val exitMs = if (reduceMotion) 0 else 190
       val m3Emphasized = remember { CubicBezierEasing(0.2f, 0f, 0f, 1f) }
+      val currentCallSnapshot = activeCall?.takeIf { it.callState != CallState.ENDED }
 
-      NavDisplay(
-        backStack = backStack,
-        onBack = { backStack.removeLastOrNull() },
-        transitionSpec = {
-          (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { it / 6 } +
-            fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
-            (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { -it / 8 } +
-              scaleOut(targetScale = 0.96f, animationSpec = tween(exitMs)) +
-              fadeOut(tween(exitMs)))
-        },
-        popTransitionSpec = {
-          (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { -it / 8 } +
-            scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs, easing = m3Emphasized)) +
-            fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
-            (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { it / 5 } +
-              fadeOut(tween(exitMs)))
-        },
-        predictivePopTransitionSpec = {
-          (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { -it / 8 } +
-            scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs, easing = m3Emphasized)) +
-            fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
-            (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { it / 5 } +
-              fadeOut(tween(exitMs)))
-        },
-        entryProvider =
-          entryProvider {
-            entry<Main> {
-              MainScreen(
-                onNavigate = { navKey -> backStack.add(navKey) },
-                requestedTab = requestedMainTab,
-                onRequestedTabConsumed = { requestedMainTab = null }
-              )
-            }
-            entry<ChatDetail> { key ->
-              ChatDetailScreen(
-                conversationId = key.conversationId,
-                contactId = key.contactId,
-                contactName = key.contactName,
-                onBackClick = { backStack.removeLastOrNull() },
-                onStartAudioCall = {
-                  backStack.add(AudioCall(key.contactId, key.contactName))
-                },
-                onStartVideoCall = {
-                  backStack.add(VideoCall(key.contactId, key.contactName))
-                }
-              )
-            }
-            entry<VideoCall> { key ->
-              VideoCallScreen(
-                contactId = key.contactId,
-                contactName = key.contactName,
-                onCallEnded = { backStack.removeLastOrNull() }
-              )
-            }
-            entry<AudioCall> { key ->
-              AudioCallScreen(
-                contactId = key.contactId,
-                contactName = key.contactName,
-                onCallEnded = { backStack.removeLastOrNull() }
-              )
-            }
+      if (isInPipMode && currentCallSnapshot != null) {
+        CallPipView(
+          session = currentCallSnapshot,
+          remoteVideoTrack = remoteVideoTrack,
+          localVideoTrack = localVideoTrack,
+          eglContext = app.callManager.eglBase.eglBaseContext,
+          contactAvatarPhoto = contactAvatarPhotos[currentCallSnapshot.contactId]
+        )
+        return
+      }
+
+      Box(modifier = Modifier.fillMaxSize()) {
+        NavDisplay(
+          backStack = backStack,
+          onBack = { backStack.removeLastOrNull() },
+          transitionSpec = {
+            (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { it / 6 } +
+              fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
+              (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { -it / 8 } +
+                scaleOut(targetScale = 0.96f, animationSpec = tween(exitMs)) +
+                fadeOut(tween(exitMs)))
+          },
+          popTransitionSpec = {
+            (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { -it / 8 } +
+              scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs, easing = m3Emphasized)) +
+              fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
+              (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { it / 5 } +
+                fadeOut(tween(exitMs)))
+          },
+          predictivePopTransitionSpec = {
+            (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { -it / 8 } +
+              scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs, easing = m3Emphasized)) +
+              fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
+              (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { it / 5 } +
+                fadeOut(tween(exitMs)))
+          },
+          entryProvider =
+            entryProvider {
+              entry<Main> {
+                MainScreen(
+                  onNavigate = { navKey -> backStack.add(navKey) },
+                  requestedTab = requestedMainTab,
+                  onRequestedTabConsumed = { requestedMainTab = null }
+                )
+              }
+              entry<ChatDetail> { key ->
+                ChatDetailScreen(
+                  conversationId = key.conversationId,
+                  contactId = key.contactId,
+                  contactName = key.contactName,
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onStartAudioCall = {
+                    backStack.removeAll { it is AudioCall || it is VideoCall }
+                    backStack.add(AudioCall(key.contactId, key.contactName))
+                  },
+                  onStartVideoCall = {
+                    backStack.removeAll { it is AudioCall || it is VideoCall }
+                    backStack.add(VideoCall(key.contactId, key.contactName))
+                  }
+                )
+              }
+              entry<VideoCall> { key ->
+                VideoCallScreen(
+                  contactId = key.contactId,
+                  contactName = key.contactName,
+                  onCallEnded = {
+                    if (backStack.lastOrNull() is VideoCall) {
+                      backStack.removeLastOrNull()
+                    }
+                  },
+                  onMinimize = {
+                    if (backStack.lastOrNull() is VideoCall) {
+                      backStack.removeLastOrNull()
+                    }
+                  },
+                  onEnterPip = onEnterCallPip,
+                  isInPipMode = isInPipMode
+                )
+              }
+              entry<AudioCall> { key ->
+                AudioCallScreen(
+                  contactId = key.contactId,
+                  contactName = key.contactName,
+                  onCallEnded = {
+                    if (backStack.lastOrNull() is AudioCall) {
+                      backStack.removeLastOrNull()
+                    }
+                  },
+                  onMinimize = {
+                    if (backStack.lastOrNull() is AudioCall) {
+                      backStack.removeLastOrNull()
+                    }
+                  },
+                  onEnterPip = onEnterCallPip,
+                  isInPipMode = isInPipMode
+                )
+              }
             entry<DevicePrivacyInfo> {
               DevicePrivacyInfoScreen(
                 onBackClick = { backStack.removeLastOrNull() },
@@ -368,21 +485,27 @@ fun MainNavigation() {
                   backStack.add(ChatDetail(convId, contactId, contactName))
                 },
                 onStartCall = { contact, callType ->
-                  val granted = if (callType == CallType.VIDEO) {
-                    PermissionUtils.hasVideoCallPermissions(context)
+                  if (!userModeration.canMakeCalls) {
+                    Toast.makeText(context, "Calling is restricted on your account by an administrator.", Toast.LENGTH_LONG).show()
+                  } else if (callType == CallType.VIDEO && !userSubscription.isProActive()) {
+                    showSearchProSheet = true
                   } else {
-                    PermissionUtils.hasMicPermission(context)
-                  }
-                  if (granted) {
-                    launchOutboundCall(contact, callType)
-                  } else {
-                    pendingOutboundCall = contact to callType
-                    val perms = if (callType == CallType.VIDEO) {
-                      PermissionUtils.videoCallPermissions()
+                    val granted = if (callType == CallType.VIDEO) {
+                      PermissionUtils.hasVideoCallPermissions(context)
                     } else {
-                      PermissionUtils.audioCallPermissions()
+                      PermissionUtils.hasMicPermission(context)
                     }
-                    outboundCallPermLauncher.launch(perms)
+                    if (granted) {
+                      launchOutboundCall(contact, callType)
+                    } else {
+                      pendingOutboundCall = contact to callType
+                      val perms = if (callType == CallType.VIDEO) {
+                        PermissionUtils.videoCallPermissions()
+                      } else {
+                        PermissionUtils.audioCallPermissions()
+                      }
+                      outboundCallPermLauncher.launch(perms)
+                    }
                   }
                 }
               )
@@ -408,7 +531,30 @@ fun MainNavigation() {
               )
             }
           },
-      )
+        )
+
+        val topRoute = backStack.lastOrNull()
+        if (currentCallSnapshot != null && topRoute !is AudioCall && topRoute !is VideoCall) {
+          FloatingCallBubble(
+            session = currentCallSnapshot,
+            remoteVideoTrack = remoteVideoTrack,
+            localVideoTrack = localVideoTrack,
+            eglContext = app.callManager.eglBase.eglBaseContext,
+            contactAvatarPhoto = contactAvatarPhotos[currentCallSnapshot.contactId],
+            onExpandCall = {
+              val dest = if (currentCallSnapshot.callType == CallType.VIDEO) {
+                VideoCall(currentCallSnapshot.contactId, currentCallSnapshot.contactName)
+              } else {
+                AudioCall(currentCallSnapshot.contactId, currentCallSnapshot.contactName)
+              }
+              backStack.removeAll { it is AudioCall || it is VideoCall }
+              backStack.add(dest)
+            },
+            onToggleMute = { app.callManager.toggleMute() },
+            onEndCall = { app.callManager.endCall() }
+          )
+        }
+      }
     }
   }
 }

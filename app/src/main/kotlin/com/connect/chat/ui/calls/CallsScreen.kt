@@ -1,8 +1,10 @@
 package com.connect.chat.ui.calls
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,19 +21,32 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,20 +82,39 @@ private enum class CallFilter(val label: String) {
     VIDEO("Video")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CallsTabContent(
     calls: List<CallRecord>,
     contactAvatarPhotos: Map<String, String> = emptyMap(),
     onCallBack: (CallRecord, CallType) -> Unit,
-    onNewCall: () -> Unit
+    onNewCall: () -> Unit,
+    onDeleteCall: (CallRecord) -> Unit = {},
+    onDeleteSelectedCalls: (Set<String>) -> Unit = {},
+    onClearAllCalls: () -> Unit = {}
 ) {
     val tokens = LocalZeroTraceTokens.current
     var activeFilter by remember { mutableStateOf(CallFilter.ALL) }
+    var selectedCallIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     val dateTimeFormatter = remember { SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault()) }
 
     val missedCount = remember(calls) { calls.count { it.direction == CallDirection.MISSED } }
     val videoCount = remember(calls) { calls.count { it.callType == CallType.VIDEO } }
+
+    LaunchedEffect(calls) {
+        if (selectedCallIds.isNotEmpty()) {
+            val validIds = calls.asSequence().map { it.id }.toSet()
+            val intersected = selectedCallIds.intersect(validIds)
+            if (intersected != selectedCallIds) {
+                selectedCallIds = intersected
+            }
+        }
+    }
+
+    val isSelectionMode = selectedCallIds.isNotEmpty()
 
     val filteredCalls = remember(calls, activeFilter) {
         when (activeFilter) {
@@ -109,11 +143,124 @@ fun CallsTabContent(
         }
     }
 
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = { Text("Clear Call History?") },
+            text = { Text("Delete all ${calls.size} call log entries from this device? This cannot be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirmDialog = false
+                        selectedCallIds = emptySet()
+                        onClearAllCalls()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.error)
+                ) {
+                    Text("Clear All", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (isSelectionMode) {
+            item(key = "calls_selection_bar") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = tokens.primaryAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { selectedCallIds = emptySet() },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Cancel selection",
+                                tint = tokens.primaryText
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${selectedCallIds.size} selected",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.primaryText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val visibleIds = filteredCalls.map { it.id }.toSet()
+                        val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedCallIds }
+                        TextButton(
+                            onClick = {
+                                selectedCallIds = if (allVisibleSelected) {
+                                    selectedCallIds - visibleIds
+                                } else {
+                                    selectedCallIds + visibleIds
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = if (allVisibleSelected) "Deselect All" else "Select All",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.primaryAccent
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = tokens.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val toDelete = selectedCallIds
+                                    selectedCallIds = emptySet()
+                                    onDeleteSelectedCalls(toDelete)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "Delete selected calls",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Delete",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Call Summary Telemetry Strip
         item(key = "calls_telemetry_strip") {
             Row(
@@ -143,14 +290,15 @@ fun CallsTabContent(
             }
         }
 
-        // Custom Segmented Filter Rail
+        // Custom Segmented Filter Rail + Clear All Action
         item(key = "calls_filter_rail") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 CallFilter.entries.forEach { filter ->
                     val count = when (filter) {
@@ -192,6 +340,36 @@ fun CallsTabContent(
                                     color = if (selected) tokens.primaryAccent else tokens.primaryText
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (calls.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = tokens.error.copy(alpha = 0.12f),
+                        border = BorderStroke(0.8.dp, tokens.error.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable { showClearConfirmDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = "Clear call history",
+                                tint = tokens.error,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Clear",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.error
+                            )
                         }
                     }
                 }
@@ -270,6 +448,7 @@ fun CallsTabContent(
 
                 items(sectionItems, key = { it.id }) { call ->
                     val isMissed = call.direction == CallDirection.MISSED
+                    val isSelected = call.id in selectedCallIds
                     val (dirIcon, dirTint, dirLabel) = when (call.direction) {
                         CallDirection.INCOMING -> Triple(Icons.AutoMirrored.Filled.CallReceived, tokens.primaryAccent, "Incoming")
                         CallDirection.OUTGOING -> Triple(Icons.AutoMirrored.Filled.CallMade, tokens.primaryAccent, "Outgoing")
@@ -288,75 +467,154 @@ fun CallsTabContent(
                         dateTimeFormatter.format(Date(call.timestamp))
                     }
 
-                    GlassCard(
-                        shape = ZeroTraceRadius.cardShape,
-                        selected = isMissed,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
-                            .clip(ZeroTraceRadius.cardShape)
-                            .clickable { onCallBack(call, call.callType) }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AvatarView(
-                                name = call.contactName,
-                                seed = call.contactAvatarSeed,
-                                size = 48.dp,
-                                showOnlineBadge = false,
-                                photoPath = contactAvatarPhotos[call.contactId],
-                                accentRing = call.callType == CallType.VIDEO
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = call.contactName,
-                                        fontSize = 15.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isMissed) tokens.error else tokens.primaryText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    ZeroTraceStatusChip(
-                                        text = if (call.callType == CallType.VIDEO) "VIDEO" else "VOICE",
-                                        accent = if (call.callType == CallType.VIDEO) tokens.secondaryAccent else tokens.primaryAccent
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(dirIcon, contentDescription = dirLabel, tint = dirTint, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "$formattedTime • $durationText",
-                                        style = ZeroTraceNumericStyle,
-                                        fontSize = 12.sp,
-                                        color = if (isMissed) tokens.error.copy(alpha = 0.9f) else tokens.secondaryText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                    val dismissState = rememberSwipeToDismissBoxState()
+                    LaunchedEffect(dismissState.currentValue) {
+                        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+                            onDeleteCall(call)
+                            dismissState.reset()
+                        } else if (dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd) {
+                            dismissState.reset()
+                        }
+                    }
+
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = false,
+                        enableDismissFromEndToStart = !isSelectionMode,
+                        backgroundContent = {
+                            val isDeleting = dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp)
+                                    .clip(ZeroTraceRadius.cardShape)
+                                    .background(if (isDeleting) tokens.error.copy(alpha = 0.22f) else Color.Transparent)
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                if (isDeleting) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "Delete",
+                                            color = tokens.error,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete call record",
+                                            tint = tokens.error,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                CallActionIconButton(
-                                    icon = Icons.Default.Call,
-                                    contentDescription = "Voice callback ${call.contactName}",
-                                    accent = tokens.primaryAccent,
-                                    onClick = { onCallBack(call, CallType.AUDIO) }
+                        }
+                    ) {
+                        GlassCard(
+                            shape = ZeroTraceRadius.cardShape,
+                            selected = isSelected || isMissed,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(ZeroTraceRadius.cardShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            selectedCallIds = if (isSelected) {
+                                                selectedCallIds - call.id
+                                            } else {
+                                                selectedCallIds + call.id
+                                            }
+                                        } else {
+                                            onCallBack(call, call.callType)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedCallIds = if (isSelected) {
+                                            selectedCallIds - call.id
+                                        } else {
+                                            selectedCallIds + call.id
+                                        }
+                                    }
                                 )
-                                CallActionIconButton(
-                                    icon = Icons.Default.Videocam,
-                                    contentDescription = "Video callback ${call.contactName}",
-                                    accent = tokens.secondaryAccent,
-                                    onClick = { onCallBack(call, CallType.VIDEO) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isSelectionMode) {
+                                    Icon(
+                                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                                        tint = if (isSelected) tokens.primaryAccent else tokens.secondaryText,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                }
+
+                                AvatarView(
+                                    name = call.contactName,
+                                    seed = call.contactAvatarSeed,
+                                    size = 48.dp,
+                                    showOnlineBadge = false,
+                                    photoPath = contactAvatarPhotos[call.contactId],
+                                    accentRing = call.callType == CallType.VIDEO
                                 )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = call.contactName,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isMissed) tokens.error else tokens.primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        ZeroTraceStatusChip(
+                                            text = if (call.callType == CallType.VIDEO) "VIDEO" else "VOICE",
+                                            accent = if (call.callType == CallType.VIDEO) tokens.secondaryAccent else tokens.primaryAccent
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(dirIcon, contentDescription = dirLabel, tint = dirTint, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "$formattedTime • $durationText",
+                                            style = ZeroTraceNumericStyle,
+                                            fontSize = 12.sp,
+                                            color = if (isMissed) tokens.error.copy(alpha = 0.9f) else tokens.secondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (!isSelectionMode) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CallActionIconButton(
+                                            icon = Icons.Default.Call,
+                                            contentDescription = "Voice callback ${call.contactName}",
+                                            accent = tokens.primaryAccent,
+                                            onClick = { onCallBack(call, CallType.AUDIO) }
+                                        )
+                                        CallActionIconButton(
+                                            icon = Icons.Default.Videocam,
+                                            contentDescription = "Video callback ${call.contactName}",
+                                            accent = tokens.secondaryAccent,
+                                            onClick = { onCallBack(call, CallType.VIDEO) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

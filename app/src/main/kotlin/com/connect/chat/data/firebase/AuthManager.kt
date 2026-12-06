@@ -10,14 +10,18 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.connect.chat.ConnectApp
+import com.connect.chat.R
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.LocalMediaManager
 import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 sealed interface AuthState {
     data object Loading : AuthState
@@ -399,7 +404,7 @@ class AuthManager(
         val webClientId = if (webClientIdResId != 0) {
             activity.getString(webClientIdResId)
         } else {
-            ""
+            runCatching { activity.getString(R.string.default_web_client_id) }.getOrDefault("")
         }
 
         if (webClientId.isBlank()) {
@@ -413,20 +418,38 @@ class AuthManager(
         _googleAuthState.value = GoogleAuthState.Loading
         scope.launch {
             try {
-                val googleIdOption = GetGoogleIdOption.Builder()
-                    .setFilterByAuthorizedAccounts(false)
-                    .setServerClientId(webClientId)
-                    .setAutoSelectEnabled(false)
+                val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(webClientId).build()
+                val buttonRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(signInWithGoogleOption)
                     .build()
 
-                val request = GetCredentialRequest.Builder()
-                    .addCredentialOption(googleIdOption)
-                    .build()
-
-                val result = credentialManager.getCredential(
-                    context = activity,
-                    request = request
-                )
+                val result = try {
+                    withContext(Dispatchers.Main) {
+                        credentialManager.getCredential(
+                            context = activity,
+                            request = buttonRequest
+                        )
+                    }
+                } catch (e: GetCredentialException) {
+                    if (e is NoCredentialException || e is GetCredentialUnsupportedException) {
+                        val googleIdOption = GetGoogleIdOption.Builder()
+                            .setFilterByAuthorizedAccounts(false)
+                            .setServerClientId(webClientId)
+                            .setAutoSelectEnabled(false)
+                            .build()
+                        val fallbackRequest = GetCredentialRequest.Builder()
+                            .addCredentialOption(googleIdOption)
+                            .build()
+                        withContext(Dispatchers.Main) {
+                            credentialManager.getCredential(
+                                context = activity,
+                                request = fallbackRequest
+                            )
+                        }
+                    } else {
+                        throw e
+                    }
+                }
 
                 val credential = result.credential
                 if (credential is CustomCredential &&
@@ -439,18 +462,37 @@ class AuthManager(
                 } else {
                     _googleAuthState.value = GoogleAuthState.Error("Unexpected credential type received.")
                 }
-            } catch (e: GetCredentialCancellationException) {
+            } catch (_: GetCredentialCancellationException) {
                 _googleAuthState.value = GoogleAuthState.Idle
             } catch (e: NoCredentialException) {
                 Log.w(TAG, "No Google credential found", e)
                 _googleAuthState.value = GoogleAuthState.Error(
                     "No Google account available on this device or SHA-1/OAuth client not configured in Firebase Console."
                 )
-            } catch (e: GetCredentialException) {
-                Log.w(TAG, "Credential error", e)
+            } catch (e: GoogleIdTokenParsingException) {
+                Log.w(TAG, "Invalid Google ID token response", e)
                 _googleAuthState.value = GoogleAuthState.Error(
-                    e.localizedMessage ?: "Google Sign-In failed."
+                    "Received an invalid Google ID token. Please try again."
                 )
+            } catch (e: GetCredentialException) {
+                Log.w(TAG, "Credential error: ${e.type}", e)
+                _googleAuthState.value = GoogleAuthState.Error(
+                    e.errorMessage?.toString()
+                        ?: e.localizedMessage
+                        ?: "Google Sign-In failed."
+                )
+            } catch (e: FirebaseAuthException) {
+                Log.w(TAG, "Google Firebase auth error: ${e.errorCode}", e)
+                val msg = when (e.errorCode) {
+                    "ERROR_OPERATION_NOT_ALLOWED" ->
+                        "Google Sign-In is disabled in Firebase Console -> Authentication -> Sign-in method."
+                    "ERROR_USER_DISABLED" ->
+                        "This Google account has been disabled."
+                    "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                        "An account already exists with this email using a different sign-in method."
+                    else -> e.localizedMessage ?: "Authentication with Firebase failed."
+                }
+                _googleAuthState.value = GoogleAuthState.Error(msg)
             } catch (e: Exception) {
                 Log.w(TAG, "Google Firebase sign-in failed", e)
                 _googleAuthState.value = GoogleAuthState.Error(

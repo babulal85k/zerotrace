@@ -31,6 +31,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 app.callManager.endCall()
             }
 
+            ConnectNotificationManager.ACTION_TOGGLE_MUTE_CALL -> {
+                app.callManager.toggleMute()
+            }
+
             ConnectNotificationManager.ACTION_MARK_READ -> {
                 val conversationId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONVERSATION_ID).orEmpty()
                 val contactId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_ID).orEmpty()

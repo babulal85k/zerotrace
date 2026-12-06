@@ -8,6 +8,67 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:143403177530:android:457996da622ad7a49bc703",
+        "android_client_info": {
+          "package_name": "com.connect.messenger"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "143403177530-1ctldbcs7bsde7nabuvj03qng7vjcssc.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.connect.messenger",
+            "certificate_hash": "8854126c4d28d51322d099fa8518c61c302e8edd"
+          }
+        },
+        {
+          "client_id": "143403177530-9m76g2h10ml07v2qagd20j429j9kb408.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.connect.messenger",
+            "certificate_hash": "17e3d19ce99d4018d661a11e39e6734f20e99e73"
+          }
+        },
+        {
+          "client_id": "143403177530-lnir6utjufvdlimr5amcud5rolutbeb4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.connect.messenger",
+            "certificate_hash": "2efa46532598c0fcc7cc82e1bf2c7a92292e7642"
+          }
+        },
+        {
+          "client_id": "143403177530-nosvgk6a4p6nnfegnetlq1tjmbhs650i.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.connect.messenger",
+            "certificate_hash": "c4e54e429517434023e21802d8ec7ea264b320ad"
+          }
+        },
+        {
+          "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAjvlsK4RHk-AT0q3Bd_HXEuLrFpyggpc0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:143403177530:android:bf75981e118d66269bc703",
         "android_client_info": {
           "package_name": "com.zerotrace.chat"
@@ -36,6 +97,14 @@
           "android_info": {
             "package_name": "com.zerotrace.chat",
             "certificate_hash": "8854126c4d28d51322d099fa8518c61c302e8edd"
+          }
+        },
+        {
+          "client_id": "143403177530-ojkt5ipiur0mo1akklq1skc3e28ju9ns.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.zerotrace.chat",
+            "certificate_hash": "dabb23866d12e83b995fe8c8b3c944c81f036fc1"
           }
         },
         {

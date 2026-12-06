@@ -1,15 +1,22 @@
 package com.connect.chat.data.webrtc
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.connect.chat.data.firebase.FirebaseRelayManager
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.models.CallDirection
 import com.connect.chat.data.local.models.CallType
+import com.connect.chat.service.ConnectBackgroundService
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
@@ -93,6 +100,9 @@ class WebRtcCallManager(
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var previousAudioMode: Int? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var callWakeLock: PowerManager.WakeLock? = null
+    private var callWifiLock: WifiManager.WifiLock? = null
 
     private val _currentCall = MutableStateFlow<CallSession?>(null)
     val currentCall = _currentCall.asStateFlow()
@@ -150,6 +160,19 @@ class WebRtcCallManager(
                 if (previousAudioMode == null) {
                     previousAudioMode = am.mode
                 }
+                if (audioFocusRequest == null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                    audioFocusRequest = focusReq
+                    am.requestAudioFocus(focusReq)
+                }
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 am.isMicrophoneMute = false
                 am.isSpeakerphoneOn = speakerOn
@@ -162,6 +185,10 @@ class WebRtcCallManager(
     private fun restoreAudioRouting() {
         try {
             audioManager?.let { am ->
+                audioFocusRequest?.let { req ->
+                    am.abandonAudioFocusRequest(req)
+                }
+                audioFocusRequest = null
                 am.isSpeakerphoneOn = false
                 am.isMicrophoneMute = false
                 am.mode = previousAudioMode ?: AudioManager.MODE_NORMAL
@@ -172,14 +199,83 @@ class WebRtcCallManager(
         }
     }
 
+    @SuppressLint("WakelockTimeout")
+    private fun acquireCallLocks() {
+        try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (callWakeLock == null && pm != null) {
+                callWakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "ZeroTrace:ActiveCallWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (callWakeLock?.isHeld == false) {
+                callWakeLock?.acquire(4 * 60 * 60 * 1000L)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WakeLock acquire warning: ${e.message}")
+        }
+
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (callWifiLock == null && wm != null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                callWifiLock = wm.createWifiLock(mode, "ZeroTrace:ActiveCallWifiLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (callWifiLock?.isHeld == false) {
+                callWifiLock?.acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WifiLock acquire warning: ${e.message}")
+        }
+    }
+
+    private fun releaseCallLocks() {
+        try {
+            if (callWakeLock?.isHeld == true) {
+                callWakeLock?.release()
+            }
+        } catch (_: Exception) {}
+        callWakeLock = null
+
+        try {
+            if (callWifiLock?.isHeld == true) {
+                callWifiLock?.release()
+            }
+        } catch (_: Exception) {}
+        callWifiLock = null
+    }
+
     fun startCall(
         contactId: String,
         contactName: String,
         @Suppress("UNUSED_PARAMETER") contactAvatarSeed: String,
         callType: CallType
     ) {
+        val mod = relayManager.currentUserModeration.value
+        if (mod.isSuspended || !mod.canMakeCalls) {
+            Log.w(TAG, "Call blocked by moderation restriction")
+            return
+        }
+        val existing = _currentCall.value
+        if (existing != null &&
+            existing.callState != CallState.ENDED &&
+            existing.contactId == contactId &&
+            existing.callType == callType
+        ) {
+            return
+        }
         // Reset any previous lingering call state before starting a new one
-        if (_currentCall.value != null) {
+        if (existing != null) {
             cleanupWebRtc()
             detachSignalingListeners()
             timerJob?.cancel()
@@ -204,6 +300,8 @@ class WebRtcCallManager(
             isSpeakerOn = defaultSpeaker
         )
         _currentCall.value = session
+        ConnectBackgroundService.start(context)
+        acquireCallLocks()
 
         configureAudioRouting(defaultSpeaker)
         setupMediaTracks(callType)
@@ -305,6 +403,8 @@ class WebRtcCallManager(
             isSpeakerOn = defaultSpeaker
         )
         _currentCall.value = session
+        ConnectBackgroundService.start(context)
+        acquireCallLocks()
         relayManager.dismissIncomingCall()
         if (com.connect.chat.ConnectApp.isInitialized) {
             com.connect.chat.ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
@@ -810,5 +910,6 @@ class WebRtcCallManager(
         peerConnection = null
 
         restoreAudioRouting()
+        releaseCallLocks()
     }
 }

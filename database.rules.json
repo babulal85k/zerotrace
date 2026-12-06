@@ -15,6 +15,89 @@
           ".validate": "newData.isBoolean() && newData.val() == true"
         },
         "createdAt": { ".validate": "newData.isNumber()" }
+      },
+      "config": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+        "maintenanceMode": { ".validate": "newData.isBoolean()" },
+        "maintenanceMessage": { ".validate": "newData.isString() && newData.val().length <= 400" },
+        "announcementText": { ".validate": "newData.isString() && newData.val().length <= 400" },
+        "announcementLevel": { ".validate": "newData.isString() && (newData.val() == 'INFO' || newData.val() == 'WARNING' || newData.val() == 'CRITICAL')" },
+        "requireProForApp": { ".validate": "newData.isBoolean()" },
+        "updatedAt": { ".validate": "newData.isNumber()" },
+        "updatedBy": { ".validate": "newData.isString() && newData.val().length <= 128" }
+      }
+    },
+
+    "subscriptions": {
+      ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        ".write": "auth != null && ((root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true) || (auth.uid == $userId && (!data.exists() || (data.child('source').val() != 'ADMIN_GRANT' && data.child('status').val() != 'REVOKED')) && newData.child('source').val() != 'ADMIN_GRANT'))",
+        ".validate": "!newData.exists() || newData.hasChildren(['uid', 'plan', 'status', 'source', 'updatedAt'])",
+        "uid": { ".validate": "newData.isString() && newData.val() == $userId" },
+        "plan": { ".validate": "newData.isString() && (newData.val() == 'FREE' || newData.val() == 'PRO_MONTHLY' || newData.val() == 'PRO_YEARLY')" },
+        "status": { ".validate": "newData.isString() && (newData.val() == 'ACTIVE' || newData.val() == 'EXPIRED' || newData.val() == 'REVOKED')" },
+        "source": { ".validate": "newData.isString() && (newData.val() == 'NONE' || newData.val() == 'PLAY_BILLING' || newData.val() == 'ADMIN_GRANT')" },
+        "productId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "expiresAt": { ".validate": "newData.isNumber()" },
+        "updatedAt": { ".validate": "newData.isNumber()" },
+        "updatedBy": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "note": { ".validate": "newData.isString() && newData.val().length <= 240" }
+      }
+    },
+
+    "moderation": {
+      ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        ".write": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+        ".validate": "!newData.exists() || newData.hasChildren(['uid', 'isSuspended', 'canSendMessages', 'canMakeCalls', 'canPostStatus', 'updatedAt'])",
+        "uid": { ".validate": "newData.isString() && newData.val() == $userId" },
+        "isSuspended": { ".validate": "newData.isBoolean()" },
+        "canSendMessages": { ".validate": "newData.isBoolean()" },
+        "canMakeCalls": { ".validate": "newData.isBoolean()" },
+        "canPostStatus": { ".validate": "newData.isBoolean()" },
+        "forceDisconnectAt": { ".validate": "newData.isNumber()" },
+        "reason": { ".validate": "newData.isString() && newData.val().length <= 300" },
+        "updatedAt": { ".validate": "newData.isNumber()" },
+        "updatedBy": { ".validate": "newData.isString() && newData.val().length <= 128" }
+      }
+    },
+
+    "reports": {
+      ".indexOn": ["createdAt", "status", "reportedUid", "reporterUid"],
+      ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+      "$reportId": {
+        ".read": "auth != null && (data.child('reporterUid').val() == auth.uid || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        ".write": "auth != null && ((root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true) || (!data.exists() && newData.exists() && newData.hasChildren(['id', 'reporterUid', 'reportedUid', 'reason', 'status', 'createdAt']) && newData.child('reporterUid').val() == auth.uid && newData.child('status').val() == 'OPEN'))",
+        "id": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "reporterUid": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "reporterName": { ".validate": "newData.isString() && newData.val().length <= 120" },
+        "reportedUid": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "reportedName": { ".validate": "newData.isString() && newData.val().length <= 120" },
+        "reason": { ".validate": "newData.isString() && newData.val().length <= 80" },
+        "details": { ".validate": "newData.isString() && newData.val().length <= 400" },
+        "messageId": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "messagePreview": { ".validate": "newData.isString() && newData.val().length <= 500" },
+        "status": { ".validate": "newData.isString() && (newData.val() == 'OPEN' || newData.val() == 'UNDER_REVIEW' || newData.val() == 'RESOLVED' || newData.val() == 'DISMISSED')" },
+        "adminNotes": { ".validate": "newData.isString() && newData.val().length <= 400" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "resolvedAt": { ".validate": "newData.isNumber()" },
+        "resolvedBy": { ".validate": "newData.isString() && newData.val().length <= 128" }
+      }
+    },
+
+    "userStats": {
+      ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        ".write": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        "messagesSentCount": { ".validate": "newData.isNumber()" },
+        "callsStartedCount": { ".validate": "newData.isNumber()" },
+        "statusesPostedCount": { ".validate": "newData.isNumber()" },
+        "reportsSubmittedCount": { ".validate": "newData.isNumber()" },
+        "lastActiveAt": { ".validate": "newData.isNumber()" }
       }
     },
 
@@ -86,6 +169,40 @@
       }
     },
 
+    "discoveryIndex": {
+      ".read": false,
+      ".write": false,
+      "$tokenHash": {
+        ".read": "auth != null && (!data.exists() || (data.child('uid').isString() && !root.child('blocks').child(data.child('uid').val()).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child(data.child('uid').val()).exists() && (data.child('visibility').val() == 'EVERYONE' || (data.child('visibility').val() == 'CONTACTS' && root.child('contacts').child(data.child('uid').val()).child(auth.uid).exists()))))",
+        ".write": "auth != null && ((!data.exists() && newData.exists() && newData.child('uid').val() == auth.uid) || (data.exists() && data.child('uid').val() == auth.uid))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'displayName', 'username', 'avatarSeed', 'visibility']) && newData.child('uid').val() == auth.uid && (newData.child('visibility').val() == 'EVERYONE' || newData.child('visibility').val() == 'CONTACTS'))",
+        "uid": { ".validate": "newData.isString() && newData.val() == auth.uid" },
+        "displayName": { ".validate": "newData.isString() && newData.val().length <= 120" },
+        "username": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "avatarSeed": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "visibility": { ".validate": "newData.isString() && (newData.val() == 'EVERYONE' || newData.val() == 'CONTACTS')" }
+      }
+    },
+
+    "discoveryStatus": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || !data.exists() || (!root.child('blocks').child($userId).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child($userId).exists() && (data.child('visibility').val() == 'EVERYONE' || (data.child('visibility').val() == 'CONTACTS' && root.child('contacts').child($userId).child(auth.uid).exists()))))",
+        ".write": "auth != null && auth.uid == $userId",
+        ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'visibility', 'searchableByUsername', 'searchableByEmail', 'searchableByPhone', 'contactDiscoveryEnabled']) && newData.child('uid').val() == $userId && (newData.child('visibility').val() == 'EVERYONE' || newData.child('visibility').val() == 'CONTACTS' || newData.child('visibility').val() == 'NOBODY'))",
+        "uid": { ".validate": "newData.isString() && newData.val() == $userId" },
+        "displayName": { ".validate": "newData.isString() && newData.val().length <= 120" },
+        "username": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "avatarSeed": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "visibility": { ".validate": "newData.isString() && (newData.val() == 'EVERYONE' || newData.val() == 'CONTACTS' || newData.val() == 'NOBODY')" },
+        "searchableByUsername": { ".validate": "newData.isBoolean()" },
+        "searchableByEmail": { ".validate": "newData.isBoolean()" },
+        "searchableByPhone": { ".validate": "newData.isBoolean()" },
+        "contactDiscoveryEnabled": { ".validate": "newData.isBoolean()" }
+      }
+    },
+
     "rateLimits": {
       ".read": false,
       ".write": false
@@ -95,7 +212,7 @@
       "$recipientId": {
         ".read": "auth != null && auth.uid == $recipientId",
         "$messageId": {
-          ".write": "auth != null && (auth.uid == $recipientId || (newData.exists() && newData.child('senderId').val() == auth.uid && !root.child('blocks').child($recipientId).child(auth.uid).exists()))",
+          ".write": "auth != null && (auth.uid == $recipientId || (newData.exists() && newData.child('senderId').val() == auth.uid && !root.child('blocks').child($recipientId).child(auth.uid).exists() && root.child('moderation').child(auth.uid).child('isSuspended').val() != true && root.child('moderation').child(auth.uid).child('canSendMessages').val() != false))",
           ".validate": "!newData.exists() || newData.hasChildren(['id', 'conversationId', 'senderId', 'receiverId', 'content', 'type', 'timestamp'])",
           "id": { ".validate": "newData.isString()" },
           "conversationId": { ".validate": "newData.isString()" },
@@ -130,9 +247,9 @@
       ".indexOn": ["timestamp", "uid", "action"],
       ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
       "$eventId": {
-        ".write": "auth != null && !data.exists() && newData.exists() && newData.hasChildren(['id', 'uid', 'action', 'timestamp']) && newData.child('uid').val() == auth.uid",
+        ".write": "auth != null && !data.exists() && newData.exists() && newData.hasChildren(['id', 'uid', 'action', 'timestamp']) && (newData.child('uid').val() == auth.uid || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
         "id": { ".validate": "newData.isString() && newData.val().length <= 80" },
-        "uid": { ".validate": "newData.isString() && newData.val() == auth.uid" },
+        "uid": { ".validate": "newData.isString() && (newData.val() == auth.uid || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))" },
         "userName": { ".validate": "newData.isString() && newData.val().length <= 120" },
         "userHandle": { ".validate": "newData.isString() && newData.val().length <= 160" },
         "action": { ".validate": "newData.isString() && newData.val().length <= 40" },
@@ -157,7 +274,7 @@
       ".read": "auth != null && query.orderByChild == 'calleeId' && query.equalTo == auth.uid",
       "$callId": {
         ".read": "auth != null && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)",
-        ".write": "auth != null && ((!data.exists() && newData.child('callerId').val() == auth.uid && (!newData.child('calleeId').isString() || !root.child('blocks').child(newData.child('calleeId').val()).child(auth.uid).exists())) || (data.exists() && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)))",
+        ".write": "auth != null && ((!data.exists() && newData.child('callerId').val() == auth.uid && root.child('moderation').child(auth.uid).child('isSuspended').val() != true && root.child('moderation').child(auth.uid).child('canMakeCalls').val() != false && (!newData.child('calleeId').isString() || !root.child('blocks').child(newData.child('calleeId').val()).child(auth.uid).exists())) || (data.exists() && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)))",
         "callId": { ".validate": "newData.isString()" },
         "callerId": { ".validate": "newData.isString()" },
         "callerName": { ".validate": "newData.isString()" },

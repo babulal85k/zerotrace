@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.PowerManager
+import com.connect.chat.data.billing.ProSubscriptionManager
 import com.connect.chat.data.firebase.AuthManager
 import com.connect.chat.data.firebase.FirebaseRelayManager
 import com.connect.chat.data.local.AppLockManager
@@ -14,6 +15,7 @@ import com.connect.chat.data.local.ConnectDatabase
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Message
+import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.data.webrtc.WebRtcCallManager
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.service.ConnectNotificationManager
@@ -72,6 +74,9 @@ class ConnectApp : Application() {
     lateinit var callManager: WebRtcCallManager
         private set
 
+    lateinit var proSubscriptionManager: ProSubscriptionManager
+        private set
+
     private val appScope = CoroutineScope(Dispatchers.IO)
     private val startedActivities = AtomicInteger(0)
 
@@ -96,6 +101,8 @@ class ConnectApp : Application() {
         firebaseRelay = FirebaseRelayManager(this, repository)
         authManager = AuthManager(this, repository)
         callManager = WebRtcCallManager(this, repository, firebaseRelay)
+        proSubscriptionManager = ProSubscriptionManager(this, firebaseRelay)
+        proSubscriptionManager.initialize()
 
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var backgroundLockJob: kotlinx.coroutines.Job? = null
@@ -117,7 +124,9 @@ class ConnectApp : Application() {
                     backgroundLockJob?.cancel()
                     backgroundLockJob = appScope.launch {
                         kotlinx.coroutines.delay(10_000L)
-                        if (startedActivities.get() == 0) {
+                        val activeCall = callManager.currentCall.value
+                        val hasActiveCall = activeCall != null && activeCall.callState != CallState.ENDED
+                        if (startedActivities.get() == 0 && !hasActiveCall) {
                             appLockManager.lockApp()
                         }
                     }

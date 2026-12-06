@@ -88,6 +88,9 @@ interface ChatRepository {
         direction: CallDirection,
         durationSeconds: Int
     )
+    suspend fun deleteCallRecord(callId: String)
+    suspend fun deleteCallRecords(callIds: Collection<String>)
+    suspend fun clearAllCallRecords()
 
     suspend fun getSavedContacts(): List<Contact>
     suspend fun createMyStatus(
@@ -573,6 +576,18 @@ class LocalChatRepository(
             durationSeconds = durationSeconds
         )
         database.saveCallRecord(record)
+    }
+
+    override suspend fun deleteCallRecord(callId: String) {
+        database.deleteCallRecord(callId)
+    }
+
+    override suspend fun deleteCallRecords(callIds: Collection<String>) {
+        database.deleteCallRecords(callIds)
+    }
+
+    override suspend fun clearAllCallRecords() {
+        database.clearAllCallRecords()
     }
 
     override suspend fun getSavedContacts(): List<Contact> =

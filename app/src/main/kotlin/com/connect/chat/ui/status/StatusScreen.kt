@@ -152,6 +152,7 @@ fun StatusTabContent(
     contactAvatarPhotos: Map<String, String> = emptyMap(),
     savedContactsCount: Int,
     statuses: List<StatusItem>,
+    canPostStatus: Boolean = true,
     openCreatorTrigger: Int = 0,
     onCreateTextStatus: suspend (text: String, bgHex: String) -> Unit,
     onCreateMediaStatus: suspend (info: StoredMediaInfo, caption: String) -> Unit,
@@ -174,9 +175,17 @@ fun StatusTabContent(
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraAction by rememberSaveable { mutableStateOf<String?>(null) }
 
+    fun requireCanPostStatus(): Boolean {
+        if (canPostStatus) return true
+        Toast.makeText(context, "Posting status updates is restricted by an administrator.", Toast.LENGTH_LONG).show()
+        return false
+    }
+
     LaunchedEffect(openCreatorTrigger) {
         if (openCreatorTrigger > 0) {
-            showCreatorSheet = true
+            if (requireCanPostStatus()) {
+                showCreatorSheet = true
+            }
         }
     }
 
@@ -446,7 +455,7 @@ fun StatusTabContent(
         }
     }
 
-    if (showCreatorSheet) {
+    if (showCreatorSheet && canPostStatus) {
         ModalBottomSheet(
             onDismissRequest = { showCreatorSheet = false },
             containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
@@ -705,11 +714,15 @@ fun StatusTabContent(
                                     hasUnviewed = false,
                                     latestTimestamp = myStatuses.last().timestamp
                                 )
-                            } else {
+                            } else if (requireCanPostStatus()) {
                                 showCreatorSheet = true
                             }
                         },
-                        onAddStatus = { showCreatorSheet = true }
+                        onAddStatus = {
+                            if (requireCanPostStatus()) {
+                                showCreatorSheet = true
+                            }
+                        }
                     )
                 }
 
@@ -736,21 +749,21 @@ fun StatusTabContent(
                     icon = Icons.Default.Edit,
                     label = "Text",
                     accent = tokens.primaryAccent,
-                    onClick = { showTextComposer = true },
+                    onClick = { if (requireCanPostStatus()) showTextComposer = true },
                     modifier = Modifier.weight(1f)
                 )
                 QuickStoryActionPill(
                     icon = Icons.Default.PhotoCamera,
                     label = "Camera",
                     accent = tokens.secondaryAccent,
-                    onClick = { launchCamera(isVideo = false) },
+                    onClick = { if (requireCanPostStatus()) launchCamera(isVideo = false) },
                     modifier = Modifier.weight(1f)
                 )
                 QuickStoryActionPill(
                     icon = Icons.Default.Image,
                     label = "Gallery",
                     accent = tokens.tertiaryAccent,
-                    onClick = { launchGallery(isVideo = false) },
+                    onClick = { if (requireCanPostStatus()) launchGallery(isVideo = false) },
                     modifier = Modifier.weight(1f)
                 )
             }

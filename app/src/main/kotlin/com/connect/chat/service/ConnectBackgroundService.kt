@@ -20,6 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
 
 /**
@@ -71,6 +72,15 @@ class ConnectBackgroundService : Service() {
         return START_STICKY
     }
 
+    private data class ForegroundRenderKey(
+        val callId: String?,
+        val callState: CallState?,
+        val callType: CallType?,
+        val isMuted: Boolean?,
+        val contactName: String?,
+        val incomingCallId: String?
+    )
+
     private fun observeCallAndRelayState() {
         val app = ConnectApp.instance
         stateObserverJob?.cancel()
@@ -80,6 +90,16 @@ class ConnectBackgroundService : Service() {
                 app.firebaseRelay.incomingCall
             ) { activeCall, incomingCall ->
                 activeCall to incomingCall
+            }.distinctUntilChangedBy { (activeCall, incomingCall) ->
+                val effectiveCall = activeCall?.takeIf { it.callState != CallState.ENDED }
+                ForegroundRenderKey(
+                    callId = effectiveCall?.callId,
+                    callState = effectiveCall?.callState,
+                    callType = effectiveCall?.callType,
+                    isMuted = effectiveCall?.isMuted,
+                    contactName = effectiveCall?.contactName,
+                    incomingCallId = incomingCall?.callId
+                )
             }.collect { (activeCall, incomingCall) ->
                 when {
                     activeCall != null && activeCall.callState != CallState.ENDED -> {

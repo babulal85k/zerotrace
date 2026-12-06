@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -123,6 +124,7 @@ import com.connect.chat.ui.common.PinEntryDialog
 import com.connect.chat.ui.common.getAvatarColor
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.components.ZeroTraceStatusChip
+import com.connect.chat.ui.subscription.ProUpgradeSheet
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
@@ -190,6 +192,8 @@ fun SettingsTabContent(
     val storageStats by repository.getStorageStatsFlow().collectAsStateWithLifecycle(
         initialValue = StorageStats(0, 0, 0, 0L, 0L)
     )
+    val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
+    val isProActive = userSubscription.isProActive()
 
     var hasNotifPerm by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
     var hasFullScreenPerm by remember { mutableStateOf(PermissionUtils.canUseFullScreenIntent(context)) }
@@ -236,6 +240,7 @@ fun SettingsTabContent(
     var showLinkedDevicesDialog by remember { mutableStateOf(false) }
     var showWhoCanFindMeDialog by remember { mutableStateOf(false) }
     var showProfilePhotoVisibilityDialog by remember { mutableStateOf(false) }
+    var proUpgradeFeature by remember { mutableStateOf<String?>(null) }
 
     var nameDraft by remember(displayName) { mutableStateOf(displayName) }
     var statusDraft by remember(statusMessage) { mutableStateOf(statusMessage) }
@@ -549,6 +554,14 @@ fun SettingsTabContent(
         )
     }
 
+    proUpgradeFeature?.let { feature ->
+        ProUpgradeSheet(
+            featureName = feature,
+            subscription = userSubscription,
+            onDismiss = { proUpgradeFeature = null }
+        )
+    }
+
     val (versionName, versionCode) = remember {
         runCatching {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -646,6 +659,71 @@ fun SettingsTabContent(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+            }
+        }
+
+        // ZeroTrace Pro Subscription Card
+        item(key = "pro_subscription_card") {
+            GlassCard(
+                shape = ZeroTraceRadius.elevatedCardShape,
+                elevated = true,
+                selected = isProActive
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { proUpgradeFeature = "Monthly & Yearly Pro Packs" }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(tokens.primaryAccent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WorkspacePremium,
+                            contentDescription = null,
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "ZeroTrace Pro",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.primaryText
+                            )
+                            ZeroTraceStatusChip(
+                                text = if (isProActive) userSubscription.plan.badge else "FREE TIER",
+                                accent = if (isProActive) tokens.success else tokens.warning
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (isProActive) {
+                                "Active via ${userSubscription.source.label} • Tap to manage Monthly / Yearly pack"
+                            } else {
+                                "Subscribe to Monthly or Yearly pack for Vault, HD Video Calls, Live Text & Themes"
+                            },
+                            fontSize = 11.5.sp,
+                            color = tokens.secondaryText
+                        )
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = tokens.secondaryText
+                    )
                 }
             }
         }
@@ -955,16 +1033,25 @@ fun SettingsTabContent(
                     SettingsNavRow(
                         icon = Icons.Default.Schedule,
                         title = "Disappearing Messages (Default)",
-                        subtitle = formatTimerLabel(defaultDisappearing),
-                        onClick = { showDisappearingDialog = true }
+                        subtitle = if (isProActive) formatTimerLabel(defaultDisappearing) else "Pro Pack required",
+                        onClick = {
+                            if (isProActive) showDisappearingDialog = true
+                            else proUpgradeFeature = "Disappearing Messages Timer"
+                        }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsSwitchRow(
                         icon = Icons.Default.Bolt,
                         title = "Real-Time Live Text (Default)",
-                        subtitle = "Stream typed text live & auto-send without tapping Send",
-                        checked = defaultRealtimeText,
-                        onCheckedChange = { chatPreferences.setDefaultRealtimeText(it) }
+                        subtitle = if (isProActive) "Stream typed text live & auto-send without tapping Send" else "Pro Pack required for Live Text",
+                        checked = defaultRealtimeText && isProActive,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !isProActive) {
+                                proUpgradeFeature = "Real-Time Live Text"
+                            } else {
+                                chatPreferences.setDefaultRealtimeText(enabled)
+                            }
+                        }
                     )
                 }
             }
@@ -1126,22 +1213,31 @@ fun SettingsTabContent(
                     SettingsNavRow(
                         icon = Icons.Default.Palette,
                         title = "Theme",
-                        subtitle = themeMode.label,
-                        onClick = { showThemeDialog = true }
+                        subtitle = if (isProActive) themeMode.label else "${themeMode.label} • Pro Pack",
+                        onClick = {
+                            if (isProActive) showThemeDialog = true
+                            else proUpgradeFeature = "Custom Themes"
+                        }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(
                         icon = Icons.Default.ColorLens,
                         title = "Accent Color",
-                        subtitle = accentColor.label,
-                        onClick = { showAccentDialog = true }
+                        subtitle = if (isProActive) accentColor.label else "${accentColor.label} • Pro Pack",
+                        onClick = {
+                            if (isProActive) showAccentDialog = true
+                            else proUpgradeFeature = "Custom Accent Colors"
+                        }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(
                         icon = Icons.Default.Wallpaper,
                         title = "Chat Wallpaper",
-                        subtitle = wallpaper.label,
-                        onClick = { showWallpaperDialog = true }
+                        subtitle = if (isProActive) wallpaper.label else "${wallpaper.label} • Pro Pack",
+                        onClick = {
+                            if (isProActive) showWallpaperDialog = true
+                            else proUpgradeFeature = "Custom Chat Wallpapers"
+                        }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(

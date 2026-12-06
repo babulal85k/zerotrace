@@ -140,6 +140,8 @@ private enum class VaultTabSection(val label: String, val category: VaultCategor
 @Composable
 fun VaultTabContent(
     storageStats: StorageStats,
+    isProActive: Boolean = true,
+    onUpgradeToPro: () -> Unit = {},
     onClearCache: () -> Unit,
     onReseedSampleData: () -> Unit
 ) {
@@ -149,6 +151,64 @@ fun VaultTabContent(
     val repository = app.repository
     val appLockManager = app.appLockManager
     val scope = rememberCoroutineScope()
+
+    if (!isProActive) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background(tokens.primaryAccent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        text = "Encrypted Vault • ZeroTrace Pro",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.primaryText
+                    )
+                    Text(
+                        text = "AES-256-GCM hardware-backed Vault storage (${storageStats.vaultEncryptedFilesCount} files) is exclusive to Monthly & Yearly Pro subscribers.",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = tokens.secondaryText
+                    )
+                    Button(
+                        onClick = onUpgradeToPro,
+                        shape = ZeroTraceRadius.buttonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primaryAccent,
+                            contentColor = tokens.onAccent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text("Subscribe Monthly / Yearly Pro", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val vaultFiles by repository.getVaultFilesFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val chatMedia by repository.getAllMediaMessagesFlow().collectAsStateWithLifecycle(initialValue = emptyList())

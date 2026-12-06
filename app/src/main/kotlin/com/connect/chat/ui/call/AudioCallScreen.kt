@@ -1,5 +1,6 @@
 package com.connect.chat.ui.call
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -24,9 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,7 +63,10 @@ import java.util.Locale
 fun AudioCallScreen(
     contactId: String,
     contactName: String,
-    onCallEnded: () -> Unit
+    onCallEnded: () -> Unit,
+    onMinimize: () -> Unit = {},
+    onEnterPip: (() -> Unit)? = null,
+    isInPipMode: Boolean = false
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
@@ -68,6 +74,10 @@ fun AudioCallScreen(
     val callManager = app.callManager
     val callSession by callManager.currentCall.collectAsStateWithLifecycle()
     val contactAvatarPhotos by app.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
+
+    BackHandler(enabled = !isInPipMode) {
+        onMinimize()
+    }
 
     var hasMicPermission by remember {
         mutableStateOf(PermissionUtils.hasMicPermission(context))
@@ -100,6 +110,16 @@ fun AudioCallScreen(
     }
 
     val session = callSession
+    if (isInPipMode && session != null && session.callState != CallState.ENDED) {
+        CallPipView(
+            session = session,
+            remoteVideoTrack = null,
+            localVideoTrack = null,
+            eglContext = callManager.eglBase.eglBaseContext,
+            contactAvatarPhoto = contactAvatarPhotos[contactId]
+        )
+        return
+    }
 
     val infiniteTransition = rememberInfiniteTransition(label = "audioPulse")
     val waveScale1 by infiniteTransition.animateFloat(
@@ -133,13 +153,28 @@ fun AudioCallScreen(
                 )
             )
     ) {
-        // Top Security badge
+        // Top Controls & Security badge
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 56.dp),
-            horizontalArrangement = Arrangement.Center
+                .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = onMinimize,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.4f))
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Minimize call",
+                    tint = Color.White
+                )
+            }
+
             Surface(
                 color = Color.Black.copy(alpha = 0.4f),
                 shape = RoundedCornerShape(16.dp)
@@ -156,11 +191,30 @@ fun AudioCallScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Realtime Audio • WebRTC Direct",
+                        text = "Realtime Audio • WebRTC",
                         fontSize = 12.sp,
                         color = Color.White
                     )
                 }
+            }
+
+            if (onEnterPip != null) {
+                IconButton(
+                    onClick = onEnterPip,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.4f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PictureInPictureAlt,
+                        contentDescription = "Floating window",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.size(40.dp))
             }
         }
 

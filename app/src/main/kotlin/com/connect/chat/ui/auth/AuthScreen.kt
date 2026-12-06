@@ -430,6 +430,7 @@ fun AuthScreen() {
                     val isGoogleLoading = googleState is GoogleAuthState.Loading
                     OutlinedButton(
                         onClick = {
+                            authManager.clearEmailAuthMessage()
                             activity?.let { authManager.signInWithGoogle(it) }
                         },
                         enabled = !isGoogleLoading && activity != null,
