@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,8 +52,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,20 +65,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.FirebaseConnectionStatus
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
+import com.connect.chat.data.local.models.DiscoverySearchChannel
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.ui.common.AvatarView
@@ -117,6 +130,20 @@ fun GlobalSearchScreen(
     val recentSearches by chatPreferences.recentSearches.collectAsStateWithLifecycle()
     val firebaseStatus by relayManager.connectionStatus.collectAsStateWithLifecycle()
     val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
+    val contactAvatarPhotos by relayManager.contactAvatarPhotos.collectAsStateWithLifecycle()
+    val searchRevision by relayManager.searchRevision.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var resumeCounter by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeCounter++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var query by remember { mutableStateOf("") }
     var selectedScope by remember { mutableStateOf(SearchScopeFilter.ALL) }
@@ -128,22 +155,36 @@ fun GlobalSearchScreen(
     val focusRequester = remember { FocusRequester() }
     val timeFormatter = remember { SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault()) }
 
+    val blockedIds = remember(contacts) { contacts.filter { it.isBlocked }.map { it.id }.toSet() }
     val savedContacts = remember(contacts) { contacts.filter { it.isSaved && !it.isBlocked } }
     val savedIds = remember(savedContacts) { savedContacts.map { it.id }.toSet() }
 
-    fun isEligibleRemoteQuery(raw: String): Boolean {
+    fun resolveChannelForQuery(raw: String): DiscoverySearchChannel {
         val trimmed = raw.trim()
         val digits = trimmed.filter { it.isDigit() }
         val looksLikePhone = digits.length >= 7 &&
             trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
         return when {
-            trimmed.contains("@") -> {
+            trimmed.contains("@") && !trimmed.startsWith("@") -> DiscoverySearchChannel.EMAIL
+            looksLikePhone -> DiscoverySearchChannel.PHONE
+            else -> DiscoverySearchChannel.USERNAME
+        }
+    }
+
+    fun isEligibleRemoteQuery(raw: String): Boolean {
+        val trimmed = raw.trim()
+        val digits = trimmed.filter { it.isDigit() }
+        val hasOnlyPhoneChars = trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+        val looksLikePhone = digits.length >= 7 && hasOnlyPhoneChars
+        return when {
+            trimmed.contains("@") && !trimmed.startsWith("@") -> {
                 val local = trimmed.substringBefore("@")
                 val domain = trimmed.substringAfter("@")
                 local.isNotBlank() && domain.contains(".")
             }
             looksLikePhone -> true
-            else -> trimmed.length >= 3
+            hasOnlyPhoneChars && digits.isNotEmpty() -> false
+            else -> trimmed.removePrefix("@").length >= 3
         }
     }
 
@@ -151,12 +192,13 @@ fun GlobalSearchScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, searchRevision, resumeCounter, blockedIds) {
         val trimmed = query.trim()
         searchError = null
+        // Clear previous directory results immediately so stale results are never shown during re-query
+        directoryMatches = emptyList()
         if (trimmed.length < 2) {
             messageMatches = emptyList()
-            directoryMatches = emptyList()
             isLoadingRemote = false
             return@LaunchedEffect
         }
@@ -166,10 +208,11 @@ fun GlobalSearchScreen(
 
         if (isEligibleRemoteQuery(trimmed)) {
             isLoadingRemote = true
+            val channel = resolveChannelForQuery(trimmed)
             runCatching {
-                relayManager.searchUsersByEmailOrPhone(trimmed)
+                relayManager.searchUsersByEmailOrPhone(trimmed, channel)
             }.onSuccess { found ->
-                directoryMatches = found.filter { it.id !in savedIds }
+                directoryMatches = found.filter { it.id !in savedIds && it.id !in blockedIds }
                 isLoadingRemote = false
             }.onFailure { err ->
                 directoryMatches = emptyList()
@@ -216,6 +259,8 @@ fun GlobalSearchScreen(
     val hasAnyResults = visibleConvs.isNotEmpty() || visibleContacts.isNotEmpty() ||
         visibleMessages.isNotEmpty() || visibleDirectory.isNotEmpty()
 
+    var isSearchFocused by remember { mutableStateOf(false) }
+
     ConnectAmbientBackground {
         Scaffold(
             containerColor = Color.Transparent,
@@ -225,14 +270,15 @@ fun GlobalSearchScreen(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), Color.Transparent)
+                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), tokens.mainBg.copy(alpha = 0.88f))
                             )
                         )
                         .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -242,14 +288,14 @@ fun GlobalSearchScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(13.dp))
-                                .clickable(onClick = onBackClick)
+                                .clickable(role = Role.Button, onClick = onBackClick)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
                                     tint = tokens.primaryText,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -260,8 +306,8 @@ fun GlobalSearchScreen(
                             shape = RoundedCornerShape(18.dp),
                             color = tokens.surface.copy(alpha = 0.94f),
                             border = BorderStroke(
-                                1.dp,
-                                if (query.isNotEmpty()) tokens.primaryAccent.copy(alpha = 0.65f) else tokens.divider
+                                if (isSearchFocused || query.isNotEmpty()) 1.25.dp else 0.9.dp,
+                                if (isSearchFocused || query.isNotEmpty()) tokens.primaryAccent.copy(alpha = 0.78f) else tokens.divider
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -281,8 +327,33 @@ fun GlobalSearchScreen(
                                     Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
                                 },
                                 trailingIcon = {
-                                    if (query.isNotEmpty()) {
-                                        IconButton(onClick = { query = "" }) {
+                                    if (isLoadingRemote) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 6.dp)) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = tokens.primaryAccent
+                                            )
+                                            if (query.isNotEmpty()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        query = ""
+                                                        searchError = null
+                                                        directoryMatches = emptyList()
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Clear search", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    } else if (query.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                query = ""
+                                                searchError = null
+                                                directoryMatches = emptyList()
+                                            }
+                                        ) {
                                             Icon(Icons.Default.Close, contentDescription = "Clear search", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
                                         }
                                     }
@@ -301,9 +372,11 @@ fun GlobalSearchScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(focusRequester)
+                                    .onFocusChanged { isSearchFocused = it.isFocused }
                             )
                         }
                     }
+                    HorizontalDivider(color = tokens.divider.copy(alpha = 0.28f), thickness = 0.6.dp)
                 }
             }
         ) { paddingValues ->
@@ -318,26 +391,30 @@ fun GlobalSearchScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SearchScopeFilter.entries.forEach { scopeItem ->
-                        val selected = selectedScope == scopeItem
+                        val isScopeSelected = selectedScope == scopeItem
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (selected) tokens.primaryAccent else tokens.surface.copy(alpha = 0.75f),
-                            border = BorderStroke(0.75.dp, if (selected) tokens.primaryAccent else tokens.divider),
+                            color = if (isScopeSelected) tokens.primaryAccent else tokens.surface.copy(alpha = 0.78f),
+                            border = BorderStroke(0.75.dp, if (isScopeSelected) tokens.primaryAccent else tokens.divider),
                             modifier = Modifier
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedScope = scopeItem }
+                                .clickable(role = Role.Tab) { selectedScope = scopeItem }
+                                .semantics { selected = isScopeSelected }
                         ) {
-                            Text(
-                                text = scopeItem.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) tokens.onAccent else tokens.secondaryText,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = scopeItem.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isScopeSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isScopeSelected) tokens.onAccent else tokens.secondaryText,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -464,6 +541,7 @@ fun GlobalSearchScreen(
                                 SearchContactCard(
                                     contact = contact,
                                     isOnline = contactPresence[contact.id]?.isOnline ?: false,
+                                    photoPath = contactAvatarPhotos[contact.id],
                                     isSaved = true,
                                     onChat = {
                                         scope.launch {
@@ -478,9 +556,31 @@ fun GlobalSearchScreen(
                             }
                         }
                     } else {
-                        if (isLoadingRemote && !hasAnyResults) {
-                            item(key = "loading_skeleton") {
-                                SkeletonConversationList(count = 3)
+                        if (isLoadingRemote) {
+                            item(key = "loading_directory_status") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = tokens.primaryAccent
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Searching ZeroTrace directory...",
+                                        fontSize = 12.sp,
+                                        color = tokens.secondaryText
+                                    )
+                                }
+                            }
+                            if (!hasAnyResults) {
+                                item(key = "loading_skeleton") {
+                                    SkeletonConversationList(count = 3)
+                                }
                             }
                         }
 
@@ -492,6 +592,7 @@ fun GlobalSearchScreen(
                                 SearchContactCard(
                                     contact = contact,
                                     isOnline = contactPresence[contact.id]?.isOnline ?: false,
+                                    photoPath = contactAvatarPhotos[contact.id],
                                     isSaved = true,
                                     onChat = {
                                         chatPreferences.addRecentSearch(query)
@@ -538,7 +639,8 @@ fun GlobalSearchScreen(
                                             name = conv.contactName,
                                             seed = conv.contactId,
                                             size = 46.dp,
-                                            isOnline = contactPresence[conv.contactId]?.isOnline ?: false
+                                            isOnline = contactPresence[conv.contactId]?.isOnline ?: false,
+                                            photoPath = contactAvatarPhotos[conv.contactId]
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -631,6 +733,7 @@ fun GlobalSearchScreen(
                                 SearchContactCard(
                                     contact = remote,
                                     isOnline = false,
+                                    photoPath = contactAvatarPhotos[remote.id],
                                     isSaved = false,
                                     onChat = {},
                                     onAudioCall = {},
@@ -638,6 +741,19 @@ fun GlobalSearchScreen(
                                     onSave = {
                                         chatPreferences.addRecentSearch(query)
                                         scope.launch {
+                                            val channel = resolveChannelForQuery(query)
+                                            val stillDiscoverable = runCatching {
+                                                relayManager.verifyTargetDiscoverable(remote.id, channel)
+                                            }.getOrDefault(false)
+                                            if (!stillDiscoverable) {
+                                                directoryMatches = directoryMatches.filterNot { it.id == remote.id }
+                                                Toast.makeText(
+                                                    context,
+                                                    "This user is no longer discoverable",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                                return@launch
+                                            }
                                             val saved = remote.copy(isSaved = true)
                                             val convId = repository.startOrGetConversation(saved)
                                             val me = repository.getCurrentUser()
@@ -700,6 +816,7 @@ fun GlobalSearchScreen(
 private fun SearchContactCard(
     contact: Contact,
     isOnline: Boolean,
+    photoPath: String?,
     isSaved: Boolean,
     onChat: () -> Unit,
     onAudioCall: () -> Unit,
@@ -707,10 +824,17 @@ private fun SearchContactCard(
     onSave: () -> Unit
 ) {
     val tokens = LocalZeroTraceTokens.current
-    val subtitle = listOfNotNull(
-        contact.email.takeIf { it.isNotBlank() },
-        contact.phoneNumber.takeIf { it.isNotBlank() }
-    ).distinct().joinToString(" • ").ifBlank { contact.phoneOrHandle }
+    val subtitle = if (isSaved) {
+        listOfNotNull(
+            contact.email.takeIf { it.isNotBlank() },
+            contact.phoneNumber.takeIf { it.isNotBlank() }
+        ).distinct().joinToString(" • ").ifBlank { contact.phoneOrHandle }
+    } else {
+        listOfNotNull(
+            contact.phoneOrHandle.takeIf { it.isNotBlank() },
+            contact.statusMessage.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
+    }
 
     GlassCard(
         shape = ZeroTraceRadius.cardShape,
@@ -729,7 +853,8 @@ private fun SearchContactCard(
                 name = contact.name,
                 seed = contact.avatarSeed.ifBlank { contact.id },
                 size = 46.dp,
-                isOnline = isOnline
+                isOnline = isOnline,
+                photoPath = photoPath
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {

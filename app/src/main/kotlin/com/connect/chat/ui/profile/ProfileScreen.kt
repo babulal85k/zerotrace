@@ -266,74 +266,80 @@ fun ProfileScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), Color.Transparent)
+                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), tokens.mainBg.copy(alpha = 0.88f))
                             )
                         )
                         .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(13.dp),
-                        color = tokens.surface,
-                        border = BorderStroke(0.75.dp, tokens.divider),
+                    Row(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .clickable(onClick = onBackClick)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = tokens.primaryText, modifier = Modifier.size(19.dp))
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = tokens.surface,
+                            border = BorderStroke(0.75.dp, tokens.divider),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .clickable(onClick = onBackClick)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = tokens.primaryText, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Profile",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = tokens.primaryText
+                            )
+                            Text(
+                                text = "IDENTITY & DEVICE PASSPORT",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.9.sp,
+                                color = tokens.secondaryText
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = tokens.surface,
+                            border = BorderStroke(0.75.dp, tokens.divider),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .clickable { showEditDialog = true }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = tokens.surface,
+                            border = BorderStroke(0.75.dp, tokens.divider),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .clickable(onClick = onOpenSettings)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Settings, contentDescription = "Account Settings", tint = tokens.primaryText, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Profile",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = tokens.primaryText
-                        )
-                        Text(
-                            text = "IDENTITY & DEVICE PASSPORT",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.9.sp,
-                            color = tokens.secondaryText
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(13.dp),
-                        color = tokens.surface,
-                        border = BorderStroke(0.75.dp, tokens.divider),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .clickable { showEditDialog = true }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(13.dp),
-                        color = tokens.surface,
-                        border = BorderStroke(0.75.dp, tokens.divider),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .clickable(onClick = onOpenSettings)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Settings, contentDescription = "Account Settings", tint = tokens.primaryText, modifier = Modifier.size(18.dp))
-                        }
-                    }
+                    HorizontalDivider(color = tokens.divider.copy(alpha = 0.28f), thickness = 0.6.dp)
                 }
             }
         ) { paddingValues ->

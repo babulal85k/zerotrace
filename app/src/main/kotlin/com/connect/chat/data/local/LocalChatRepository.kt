@@ -5,6 +5,7 @@ import com.connect.chat.data.local.models.CallRecord
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
+import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
@@ -35,8 +36,11 @@ interface ChatRepository {
         email: String = "",
         phoneNumber: String = "",
         statusMessage: String = "🔒 Storing chats strictly on this device",
-        avatarSeed: String = uid
+        avatarSeed: String = uid,
+        discoverability: DiscoverabilitySettings = DiscoverabilitySettings()
     ): User
+    suspend fun updateDiscoverability(settings: DiscoverabilitySettings)
+    suspend fun getBlockedContactIds(): Set<String>
     suspend fun getContact(contactId: String): Contact?
     suspend fun saveContact(contact: Contact)
     suspend fun markContactSaved(contactId: String)
@@ -219,7 +223,8 @@ class LocalChatRepository(
         email: String,
         phoneNumber: String,
         statusMessage: String,
-        avatarSeed: String
+        avatarSeed: String,
+        discoverability: DiscoverabilitySettings
     ): User {
         val user = User(
             id = uid,
@@ -229,24 +234,53 @@ class LocalChatRepository(
             phoneNumber = phoneNumber.takeIf { it.isNotBlank() },
             statusMessage = statusMessage.ifBlank { "🔒 Storing chats strictly on this device" },
             avatarSeed = avatarSeed.ifBlank { uid },
-            isOnline = true
+            isOnline = true,
+            discoverability = discoverability
         )
         database.replaceCurrentUser(user)
         return user
     }
 
+    override suspend fun updateDiscoverability(settings: DiscoverabilitySettings) {
+        val current = database.getCurrentUser()
+        database.saveUser(current.copy(discoverability = settings))
+    }
+
+    override suspend fun getBlockedContactIds(): Set<String> =
+        database.getBlockedContacts().map { it.id }.toSet()
+
     override suspend fun getContact(contactId: String): Contact? = database.getContact(contactId)
 
     override suspend fun saveContact(contact: Contact) {
         database.saveContact(contact)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
+                peerId = contact.id,
+                approved = contact.isSaved && !contact.isBlocked
+            )
+            if (contact.isBlocked) {
+                com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactBlock(contact.id, true)
+            }
+        }
     }
 
     override suspend fun markContactSaved(contactId: String) {
         database.markContactSaved(contactId)
+        val contact = database.getContact(contactId)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
+                peerId = contactId,
+                approved = contact?.isBlocked != true
+            )
+        }
     }
 
     override suspend fun deleteContact(contactId: String) {
         database.deleteContact(contactId)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(contactId, false)
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactBlock(contactId, false)
+        }
     }
 
     override suspend fun addContact(
@@ -475,6 +509,18 @@ class LocalChatRepository(
 
     override suspend fun setContactBlocked(contactId: String, blocked: Boolean) {
         database.setContactBlocked(contactId, blocked)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            val relay = com.connect.chat.ConnectApp.instance.firebaseRelay
+            relay.syncContactBlock(contactId, blocked)
+            if (blocked) {
+                relay.syncContactRelationship(contactId, false)
+            } else {
+                val c = database.getContact(contactId)
+                if (c?.isSaved == true) {
+                    relay.syncContactRelationship(contactId, true)
+                }
+            }
+        }
     }
 
     override suspend fun deleteConversation(conversationId: String) {

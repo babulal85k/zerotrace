@@ -2,6 +2,9 @@ package com.connect.chat.data.local
 
 import android.content.Context
 import androidx.core.content.edit
+import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.DiscoverabilityVisibility
+import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -32,8 +35,11 @@ enum class FontScaleOption(val label: String, val scale: Float) {
     EXTRA_LARGE("Extra Large", 1.24f)
 }
 
-class ChatPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("connect_chat_prefs", Context.MODE_PRIVATE)
+class ChatPreferences(
+    context: Context,
+    prefsName: String = "connect_chat_prefs"
+) {
+    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     private val _defaultRealtimeText = MutableStateFlow(prefs.getBoolean(KEY_DEFAULT_REALTIME_TEXT, false))
     val defaultRealtimeText = _defaultRealtimeText.asStateFlow()
@@ -88,6 +94,109 @@ class ChatPreferences(context: Context) {
 
     private val _recentSearches = MutableStateFlow(loadRecentSearches())
     val recentSearches = _recentSearches.asStateFlow()
+
+    @Volatile
+    private var activeDiscoverabilityUid: String = ""
+
+    private val _discoverabilitySettings = MutableStateFlow(DiscoverabilitySettings())
+    val discoverabilitySettings = _discoverabilitySettings.asStateFlow()
+
+    private val _profilePhotoVisibility = MutableStateFlow(ProfilePhotoVisibility.CONTACTS)
+    val profilePhotoVisibility = _profilePhotoVisibility.asStateFlow()
+
+    fun bindProfilePhotoVisibilityUser(uid: String): ProfilePhotoVisibility {
+        activeDiscoverabilityUid = uid
+        val loaded = getProfilePhotoVisibility(uid)
+        _profilePhotoVisibility.value = loaded
+        return loaded
+    }
+
+    fun getProfilePhotoVisibility(uid: String): ProfilePhotoVisibility {
+        if (uid.isBlank()) return ProfilePhotoVisibility.CONTACTS
+        val raw = prefs.getString(photoVisKey(uid), ProfilePhotoVisibility.CONTACTS.name)
+        return runCatching {
+            ProfilePhotoVisibility.valueOf(raw ?: ProfilePhotoVisibility.CONTACTS.name)
+        }.getOrDefault(ProfilePhotoVisibility.CONTACTS)
+    }
+
+    fun setProfilePhotoVisibility(uid: String, visibility: ProfilePhotoVisibility): ProfilePhotoVisibility {
+        if (uid.isNotBlank()) {
+            prefs.edit {
+                putString(photoVisKey(uid), visibility.name)
+            }
+        }
+        if (uid == activeDiscoverabilityUid || activeDiscoverabilityUid.isBlank()) {
+            activeDiscoverabilityUid = uid
+            _profilePhotoVisibility.value = visibility
+        }
+        return visibility
+    }
+
+    fun clearProfilePhotoVisibilityForUser(uid: String) {
+        if (uid.isNotBlank()) {
+            prefs.edit { remove(photoVisKey(uid)) }
+        }
+        if (uid == activeDiscoverabilityUid) {
+            _profilePhotoVisibility.value = ProfilePhotoVisibility.CONTACTS
+        }
+    }
+
+    private fun photoVisKey(uid: String): String = "photo_vis_$uid"
+
+    fun bindDiscoverabilityUser(uid: String): DiscoverabilitySettings {
+        activeDiscoverabilityUid = uid
+        val loaded = getDiscoverability(uid)
+        _discoverabilitySettings.value = loaded
+        return loaded
+    }
+
+    fun getDiscoverability(uid: String): DiscoverabilitySettings {
+        if (uid.isBlank()) return DiscoverabilitySettings()
+        val visRaw = prefs.getString(discKey(uid, "visibility"), DiscoverabilityVisibility.NOBODY.name)
+        val visibility = runCatching { DiscoverabilityVisibility.valueOf(visRaw ?: DiscoverabilityVisibility.NOBODY.name) }
+            .getOrDefault(DiscoverabilityVisibility.NOBODY)
+        return DiscoverabilitySettings(
+            visibility = visibility,
+            searchableByUsername = prefs.getBoolean(discKey(uid, "username"), true),
+            searchableByEmail = prefs.getBoolean(discKey(uid, "email"), false),
+            searchableByPhone = prefs.getBoolean(discKey(uid, "phone"), false),
+            contactDiscoveryEnabled = prefs.getBoolean(discKey(uid, "contacts"), false)
+        )
+    }
+
+    fun setDiscoverability(uid: String, settings: DiscoverabilitySettings): DiscoverabilitySettings {
+        if (uid.isNotBlank()) {
+            prefs.edit {
+                putString(discKey(uid, "visibility"), settings.visibility.name)
+                putBoolean(discKey(uid, "username"), settings.searchableByUsername)
+                putBoolean(discKey(uid, "email"), settings.searchableByEmail)
+                putBoolean(discKey(uid, "phone"), settings.searchableByPhone)
+                putBoolean(discKey(uid, "contacts"), settings.contactDiscoveryEnabled)
+            }
+        }
+        if (uid == activeDiscoverabilityUid || activeDiscoverabilityUid.isBlank()) {
+            activeDiscoverabilityUid = uid
+            _discoverabilitySettings.value = settings
+        }
+        return settings
+    }
+
+    fun clearDiscoverabilityForUser(uid: String) {
+        if (uid.isNotBlank()) {
+            prefs.edit {
+                remove(discKey(uid, "visibility"))
+                remove(discKey(uid, "username"))
+                remove(discKey(uid, "email"))
+                remove(discKey(uid, "phone"))
+                remove(discKey(uid, "contacts"))
+            }
+        }
+        if (uid == activeDiscoverabilityUid) {
+            _discoverabilitySettings.value = DiscoverabilitySettings()
+        }
+    }
+
+    private fun discKey(uid: String, field: String): String = "disc_${uid}_$field"
 
     fun setDefaultRealtimeText(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_DEFAULT_REALTIME_TEXT, enabled) }
@@ -228,6 +337,9 @@ class ChatPreferences(context: Context) {
         _fontScale.value = FontScaleOption.DEFAULT
         _reduceAnimations.value = false
         _recentSearches.value = emptyList()
+        _discoverabilitySettings.value = DiscoverabilitySettings()
+        _profilePhotoVisibility.value = ProfilePhotoVisibility.CONTACTS
+        activeDiscoverabilityUid = ""
     }
 
     private fun chatKey(conversationId: String): String = "realtime_$conversationId"

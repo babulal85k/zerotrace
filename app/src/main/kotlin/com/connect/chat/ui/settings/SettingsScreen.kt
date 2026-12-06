@@ -111,6 +111,9 @@ import com.connect.chat.data.local.ChatWallpaperOption
 import com.connect.chat.data.local.FontScaleOption
 import com.connect.chat.data.local.LocalMediaManager
 import com.connect.chat.data.local.ThemeModeOption
+import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.DiscoverabilityVisibility
+import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.common.AvatarView
@@ -144,7 +147,9 @@ fun SettingsTabContent(
     onUpdateProfilePhoto: (Uri?) -> Unit,
     onUpdateContactIds: (email: String?, phone: String?) -> Unit,
     onSignOut: () -> Unit,
-    onDeleteAccount: () -> Unit
+    onDeleteAccount: () -> Unit,
+    onUpdateDiscoverability: ((DiscoverabilitySettings) -> Unit)? = null,
+    onUpdateProfilePhotoVisibility: ((ProfilePhotoVisibility) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
@@ -179,6 +184,8 @@ fun SettingsTabContent(
     val wallpaper by chatPreferences.chatWallpaper.collectAsStateWithLifecycle()
     val fontScale by chatPreferences.fontScale.collectAsStateWithLifecycle()
     val reduceAnimations by chatPreferences.reduceAnimations.collectAsStateWithLifecycle()
+    val discoverability by chatPreferences.discoverabilitySettings.collectAsStateWithLifecycle()
+    val profilePhotoVisibility by chatPreferences.profilePhotoVisibility.collectAsStateWithLifecycle()
     val blockedContacts by repository.getBlockedContactsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val storageStats by repository.getStorageStatsFlow().collectAsStateWithLifecycle(
         initialValue = StorageStats(0, 0, 0, 0L, 0L)
@@ -227,6 +234,8 @@ fun SettingsTabContent(
     var showTermsDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showLinkedDevicesDialog by remember { mutableStateOf(false) }
+    var showWhoCanFindMeDialog by remember { mutableStateOf(false) }
+    var showProfilePhotoVisibilityDialog by remember { mutableStateOf(false) }
 
     var nameDraft by remember(displayName) { mutableStateOf(displayName) }
     var statusDraft by remember(statusMessage) { mutableStateOf(statusMessage) }
@@ -515,6 +524,31 @@ fun SettingsTabContent(
         )
     }
 
+    if (showWhoCanFindMeDialog) {
+        WhoCanFindMeDialog(
+            currentVisibility = discoverability.visibility,
+            onSelect = { chosen ->
+                val updated = discoverability.copy(visibility = chosen)
+                onUpdateDiscoverability?.invoke(updated) ?: app.authManager.updateDiscoverability(updated)
+                showWhoCanFindMeDialog = false
+            },
+            onDismiss = { showWhoCanFindMeDialog = false }
+        )
+    }
+
+    if (showProfilePhotoVisibilityDialog) {
+        ProfilePhotoVisibilityDialog(
+            currentVisibility = profilePhotoVisibility,
+            hasLocalPhoto = !avatarPhotoPath.isNullOrBlank(),
+            onSelect = { chosen ->
+                onUpdateProfilePhotoVisibility?.invoke(chosen)
+                    ?: app.authManager.updateProfilePhotoVisibility(chosen)
+                showProfilePhotoVisibilityDialog = false
+            },
+            onDismiss = { showProfilePhotoVisibilityDialog = false }
+        )
+    }
+
     val (versionName, versionCode) = remember {
         runCatching {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -534,7 +568,7 @@ fun SettingsTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 108.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Privacy & Security Telemetry Dashboard Banner
@@ -708,6 +742,133 @@ fun SettingsTabContent(
         item(key = "card_privacy") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    // Who Can Find Me? (Overall Account Discoverability)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showWhoCanFindMeDialog = true }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SettingsIconBadge(icon = Icons.Default.PrivacyTip, tint = tokens.primaryAccent)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Who Can Find Me?",
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.primaryText
+                                )
+                                val chipAccent = when (discoverability.visibility) {
+                                    DiscoverabilityVisibility.NOBODY -> tokens.success
+                                    DiscoverabilityVisibility.CONTACTS -> tokens.warning
+                                    DiscoverabilityVisibility.EVERYONE -> tokens.primaryAccent
+                                }
+                                ZeroTraceStatusChip(
+                                    text = discoverability.visibility.label.uppercase(),
+                                    accent = chipAccent
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = discoverability.visibility.summary,
+                                fontSize = 11.5.sp,
+                                color = tokens.secondaryText,
+                                lineHeight = 15.5.sp
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Choose Who Can Find Me",
+                            tint = tokens.secondaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    if (discoverability.visibility == DiscoverabilityVisibility.NOBODY) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = tokens.primaryAccent.copy(alpha = 0.09f),
+                            border = BorderStroke(0.6.dp, tokens.primaryAccent.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Text(
+                                text = "Hidden mode active: Nobody can discover you via search or contacts. The method controls below only take effect when set to Everyone or My Contacts. Existing chats continue working.",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = tokens.secondaryText,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.AccountCircle,
+                        title = "Search by username",
+                        subtitle = if (discoverability.visibility == DiscoverabilityVisibility.NOBODY) {
+                            "Blocked while 'Who Can Find Me?' is Nobody"
+                        } else {
+                            "Allow discovery when someone searches your exact username"
+                        },
+                        checked = discoverability.searchableByUsername,
+                        onCheckedChange = { enabled ->
+                            val updated = discoverability.copy(searchableByUsername = enabled)
+                            onUpdateDiscoverability?.invoke(updated) ?: app.authManager.updateDiscoverability(updated)
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Email,
+                        title = "Search by email",
+                        subtitle = if (discoverability.visibility == DiscoverabilityVisibility.NOBODY) {
+                            "Blocked while 'Who Can Find Me?' is Nobody (email never shown in search results)"
+                        } else {
+                            "Allow matching by exact email (your email address stays hidden from search results)"
+                        },
+                        checked = discoverability.searchableByEmail,
+                        onCheckedChange = { enabled ->
+                            val updated = discoverability.copy(searchableByEmail = enabled)
+                            onUpdateDiscoverability?.invoke(updated) ?: app.authManager.updateDiscoverability(updated)
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Devices,
+                        title = "Search by phone number",
+                        subtitle = if (discoverability.visibility == DiscoverabilityVisibility.NOBODY) {
+                            "Blocked while 'Who Can Find Me?' is Nobody (phone never shown in search results)"
+                        } else {
+                            "Allow matching by phone number (your number stays hidden from search results)"
+                        },
+                        checked = discoverability.searchableByPhone,
+                        onCheckedChange = { enabled ->
+                            val updated = discoverability.copy(searchableByPhone = enabled)
+                            onUpdateDiscoverability?.invoke(updated) ?: app.authManager.updateDiscoverability(updated)
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Shield,
+                        title = "Contact-based discovery",
+                        subtitle = if (discoverability.visibility == DiscoverabilityVisibility.NOBODY) {
+                            "Blocked while 'Who Can Find Me?' is Nobody"
+                        } else {
+                            "Allow users who already have your number or email in their address book to find you"
+                        },
+                        checked = discoverability.contactDiscoveryEnabled,
+                        onCheckedChange = { enabled ->
+                            val updated = discoverability.copy(contactDiscoveryEnabled = enabled)
+                            onUpdateDiscoverability?.invoke(updated) ?: app.authManager.updateDiscoverability(updated)
+                        }
+                    )
+                    HorizontalDivider(color = tokens.divider)
                     SettingsSwitchRow(
                         icon = Icons.Default.Schedule,
                         title = "Last Seen",
@@ -730,11 +891,51 @@ fun SettingsTabContent(
                         }
                     )
                     HorizontalDivider(color = tokens.divider)
-                    SettingsUnavailableRow(
-                        icon = Icons.Default.AccountCircle,
-                        title = "Profile Photo Visibility",
-                        reason = "Unavailable — photos stay local on device (no cloud media upload)"
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showProfilePhotoVisibilityDialog = true }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SettingsIconBadge(icon = Icons.Default.AccountCircle, tint = tokens.primaryAccent)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Profile Photo Visibility",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.primaryText
+                                )
+                                val photoAccent = when (profilePhotoVisibility) {
+                                    ProfilePhotoVisibility.NOBODY -> tokens.success
+                                    ProfilePhotoVisibility.CONTACTS -> tokens.warning
+                                    ProfilePhotoVisibility.EVERYONE -> tokens.primaryAccent
+                                }
+                                ZeroTraceStatusChip(
+                                    text = profilePhotoVisibility.label.uppercase(),
+                                    accent = photoAccent
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = profilePhotoVisibility.summary,
+                                fontSize = 11.5.sp,
+                                color = tokens.secondaryText,
+                                lineHeight = 15.5.sp
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Choose Profile Photo Visibility",
+                            tint = tokens.secondaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     HorizontalDivider(color = tokens.divider)
                     SettingsSwitchRow(
                         icon = Icons.Default.DoneAll,
@@ -1179,32 +1380,6 @@ private fun SettingsSwitchRow(
 }
 
 @Composable
-private fun SettingsUnavailableRow(
-    icon: ImageVector,
-    title: String,
-    reason: String
-) {
-    val tokens = LocalZeroTraceTokens.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SettingsIconBadge(icon = icon, tint = tokens.secondaryText)
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.secondaryText)
-                Spacer(modifier = Modifier.width(8.dp))
-                ZeroTraceStatusChip(text = "UNAVAILABLE", accent = tokens.warning)
-            }
-            Text(text = reason, fontSize = 11.5.sp, color = tokens.secondaryText)
-        }
-    }
-}
-
-@Composable
 private fun OptionPickerDialog(
     title: String,
     options: List<Pair<String, Boolean>>,
@@ -1248,4 +1423,171 @@ private fun formatTimerLabel(millis: Long): String = when (millis) {
     3_600_000L -> "1 Hour"
     86_400_000L -> "24 Hours"
     else -> "Off"
+}
+
+@Composable
+private fun WhoCanFindMeDialog(
+    currentVisibility: DiscoverabilityVisibility,
+    onSelect: (DiscoverabilityVisibility) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Who Can Find Me?", fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Overall discovery permission. Individual search toggles can only further restrict this setting.",
+                    fontSize = 12.sp,
+                    color = tokens.secondaryText,
+                    lineHeight = 16.sp
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DiscoverabilityVisibility.entries.forEach { option ->
+                    val selected = option == currentVisibility
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) tokens.primaryAccent.copy(alpha = 0.14f) else tokens.surface,
+                        border = BorderStroke(
+                            if (selected) 1.2.dp else 0.75.dp,
+                            if (selected) tokens.primaryAccent else tokens.divider
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelect(option) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { onSelect(option) },
+                                colors = RadioButtonDefaults.colors(selectedColor = tokens.primaryAccent)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = tokens.primaryText
+                                    )
+                                    if (option == DiscoverabilityVisibility.NOBODY) {
+                                        ZeroTraceStatusChip(text = "DEFAULT", accent = tokens.success)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = option.summary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.5.sp,
+                                    color = tokens.secondaryText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
+}
+
+@Composable
+private fun ProfilePhotoVisibilityDialog(
+    currentVisibility: ProfilePhotoVisibility,
+    hasLocalPhoto: Boolean,
+    onSelect: (ProfilePhotoVisibility) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Profile Photo Visibility", fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (hasLocalPhoto) {
+                        "Control who can view your profile photo across chats, calls, and ZeroTrace directory."
+                    } else {
+                        "Set your preference now — when you upload a profile photo, only this audience can view it."
+                    },
+                    fontSize = 12.sp,
+                    color = tokens.secondaryText,
+                    lineHeight = 16.sp
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ProfilePhotoVisibility.entries.forEach { option ->
+                    val selected = option == currentVisibility
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) tokens.primaryAccent.copy(alpha = 0.14f) else tokens.surface,
+                        border = BorderStroke(
+                            if (selected) 1.2.dp else 0.75.dp,
+                            if (selected) tokens.primaryAccent else tokens.divider
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelect(option) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { onSelect(option) },
+                                colors = RadioButtonDefaults.colors(selectedColor = tokens.primaryAccent)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = tokens.primaryText
+                                    )
+                                    if (option == ProfilePhotoVisibility.CONTACTS) {
+                                        ZeroTraceStatusChip(text = "DEFAULT", accent = tokens.warning)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = option.summary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.5.sp,
+                                    color = tokens.secondaryText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        }
+    )
 }

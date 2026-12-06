@@ -19,14 +19,16 @@
     },
 
     "users": {
-      ".indexOn": ["email", "phoneNumber", "phoneDigits", "phoneLast10", "connectId", "name", "nameLower"],
-      ".read": "(auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true) || (auth != null && query.equalTo != null && query.equalTo != '' && (query.orderByChild == 'email' || query.orderByChild == 'phoneNumber' || query.orderByChild == 'phoneDigits' || query.orderByChild == 'phoneLast10' || query.orderByChild == 'connectId' || query.orderByChild == 'name' || query.orderByChild == 'nameLower'))",
+      ".indexOn": ["email", "phoneNumber", "phoneDigits", "phoneLast10", "connectId", "name", "nameLower", "usernameLower"],
+      ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
       "$userId": {
         ".read": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
         ".write": "auth != null && auth.uid == $userId",
         "uid": { ".validate": "newData.isString() && newData.val() == $userId" },
         "name": { ".validate": "newData.isString()" },
         "nameLower": { ".validate": "newData.isString()" },
+        "username": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "usernameLower": { ".validate": "newData.isString() && newData.val().length <= 64" },
         "phoneOrHandle": { ".validate": "newData.isString()" },
         "connectId": { ".validate": "newData.isString()" },
         "email": { ".validate": "newData.isString()" },
@@ -34,15 +36,66 @@
         "phoneDigits": { ".validate": "newData.isString()" },
         "phoneLast10": { ".validate": "newData.isString()" },
         "statusMessage": { ".validate": "newData.isString() && newData.val().length <= 200" },
-        "avatarSeed": { ".validate": "newData.isString() && newData.val().length <= 128" }
+        "avatarSeed": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "discoverability": {
+          ".validate": "!newData.exists() || newData.hasChildren(['visibility', 'searchableByUsername', 'searchableByEmail', 'searchableByPhone', 'contactDiscoveryEnabled'])",
+          "visibility": { ".validate": "newData.isString() && (newData.val() == 'EVERYONE' || newData.val() == 'CONTACTS' || newData.val() == 'NOBODY')" },
+          "searchableByUsername": { ".validate": "newData.isBoolean()" },
+          "searchableByEmail": { ".validate": "newData.isBoolean()" },
+          "searchableByPhone": { ".validate": "newData.isBoolean()" },
+          "contactDiscoveryEnabled": { ".validate": "newData.isBoolean()" },
+          "updatedAt": { ".validate": "newData.isNumber()" }
+        }
       }
+    },
+
+    "blocks": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && auth.uid == $userId",
+        ".write": "auth != null && auth.uid == $userId",
+        "$targetId": {
+          ".validate": "!newData.exists() || (newData.isBoolean() && newData.val() == true && $targetId != $userId)"
+        }
+      }
+    },
+
+    "contacts": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && auth.uid == $userId",
+        ".write": "auth != null && auth.uid == $userId",
+        "$peerId": {
+          ".validate": "!newData.exists() || (newData.isBoolean() && newData.val() == true && $peerId != $userId)"
+        }
+      }
+    },
+
+    "avatars": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (!root.child('blocks').child($userId).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child($userId).exists() && (data.child('visibility').val() == 'EVERYONE' || (data.child('visibility').val() == 'CONTACTS' && root.child('contacts').child($userId).child(auth.uid).exists()))))",
+        ".write": "auth != null && auth.uid == $userId",
+        ".validate": "!newData.exists() || (newData.hasChildren(['visibility', 'updatedAt']) && (!newData.child('photoBase64').exists() || (newData.child('photoBase64').isString() && newData.child('photoBase64').val().length <= 120000)))",
+        "photoBase64": { ".validate": "newData.isString() && newData.val().length <= 120000" },
+        "visibility": { ".validate": "newData.isString() && (newData.val() == 'EVERYONE' || newData.val() == 'CONTACTS' || newData.val() == 'NOBODY')" },
+        "updatedAt": { ".validate": "newData.isNumber()" }
+      }
+    },
+
+    "rateLimits": {
+      ".read": false,
+      ".write": false
     },
 
     "transit": {
       "$recipientId": {
         ".read": "auth != null && auth.uid == $recipientId",
         "$messageId": {
-          ".write": "auth != null && (auth.uid == $recipientId || (newData.exists() && newData.child('senderId').val() == auth.uid))",
+          ".write": "auth != null && (auth.uid == $recipientId || (newData.exists() && newData.child('senderId').val() == auth.uid && !root.child('blocks').child($recipientId).child(auth.uid).exists()))",
           ".validate": "!newData.exists() || newData.hasChildren(['id', 'conversationId', 'senderId', 'receiverId', 'content', 'type', 'timestamp'])",
           "id": { ".validate": "newData.isString()" },
           "conversationId": { ".validate": "newData.isString()" },
@@ -66,7 +119,7 @@
     "presence": {
       ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
       "$userId": {
-        ".read": "auth != null",
+        ".read": "auth != null && !root.child('blocks').child($userId).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child($userId).exists()",
         ".write": "auth != null && auth.uid == $userId",
         "online": { ".validate": "newData.isBoolean()" },
         "lastSeen": { ".validate": "newData.isNumber()" }
@@ -104,7 +157,7 @@
       ".read": "auth != null && query.orderByChild == 'calleeId' && query.equalTo == auth.uid",
       "$callId": {
         ".read": "auth != null && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)",
-        ".write": "auth != null && ((!data.exists() && newData.child('callerId').val() == auth.uid) || (data.exists() && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)))",
+        ".write": "auth != null && ((!data.exists() && newData.child('callerId').val() == auth.uid && (!newData.child('calleeId').isString() || !root.child('blocks').child(newData.child('calleeId').val()).child(auth.uid).exists())) || (data.exists() && (data.child('callerId').val() == auth.uid || data.child('calleeId').val() == auth.uid)))",
         "callId": { ".validate": "newData.isString()" },
         "callerId": { ".validate": "newData.isString()" },
         "callerName": { ".validate": "newData.isString()" },

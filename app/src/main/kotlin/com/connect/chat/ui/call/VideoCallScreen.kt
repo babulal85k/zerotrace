@@ -80,6 +80,7 @@ fun VideoCallScreen(
     val app = ConnectApp.instance
     val callManager = app.callManager
     val callSession by callManager.currentCall.collectAsStateWithLifecycle()
+    val contactAvatarPhotos by app.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
     val localVideoTrack by callManager.localVideoTrackFlow.collectAsStateWithLifecycle()
     val remoteVideoTrack by callManager.remoteVideoTrackFlow.collectAsStateWithLifecycle()
 
@@ -174,7 +175,8 @@ fun VideoCallScreen(
                             seed = contactId,
                             size = 110.dp,
                             isOnline = true,
-                            showOnlineBadge = false
+                            showOnlineBadge = false,
+                            photoPath = contactAvatarPhotos[contactId]
                         )
                     }
 

@@ -11,8 +11,11 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.connect.chat.ConnectApp
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
@@ -42,7 +45,9 @@ sealed interface AuthState {
         val statusMessage: String = "🔒 Storing chats strictly on this device",
         val avatarSeed: String = uid,
         val avatarPhotoPath: String? = null,
-        val isSuperAdmin: Boolean = false
+        val isSuperAdmin: Boolean = false,
+        val discoverability: DiscoverabilitySettings = DiscoverabilitySettings(),
+        val profilePhotoVisibility: ProfilePhotoVisibility = ProfilePhotoVisibility.CONTACTS
     ) : AuthState
 }
 
@@ -265,6 +270,16 @@ class AuthManager(
         }
         val statusMessage = savedStatus.ifBlank { "🔒 Storing chats strictly on this device" }
         val avatarSeed = savedAvatarSeed.ifBlank { user.uid }
+        val discoverability = if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.bindDiscoverabilityUser(user.uid)
+        } else {
+            DiscoverabilitySettings()
+        }
+        val photoVisibility = if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.bindProfilePhotoVisibilityUser(user.uid)
+        } else {
+            ProfilePhotoVisibility.CONTACTS
+        }
 
         scope.launch {
             val isSuperAdmin = isUidLockedSuperAdmin(user.uid)
@@ -277,7 +292,8 @@ class AuthManager(
                     email = resolvedEmail,
                     phoneNumber = resolvedPhone,
                     statusMessage = statusMessage,
-                    avatarSeed = avatarSeed
+                    avatarSeed = avatarSeed,
+                    discoverability = discoverability
                 )
             }
             onAuthenticatedCallback?.invoke(
@@ -298,8 +314,77 @@ class AuthManager(
                 statusMessage = statusMessage,
                 avatarSeed = avatarSeed,
                 avatarPhotoPath = savedAvatarPhoto,
-                isSuperAdmin = isSuperAdmin
+                isSuperAdmin = isSuperAdmin,
+                discoverability = discoverability,
+                profilePhotoVisibility = photoVisibility
             )
+            if (!isSuperAdmin && ConnectApp.isInitialized && !savedAvatarPhoto.isNullOrBlank()) {
+                ConnectApp.instance.firebaseRelay.syncProfileAvatar(
+                    photoPath = savedAvatarPhoto,
+                    visibility = ConnectApp.instance.chatPreferences.getProfilePhotoVisibility(user.uid),
+                    clearPhotoIfNull = false
+                )
+            }
+        }
+    }
+
+    fun updateProfilePhotoVisibility(visibility: ProfilePhotoVisibility) {
+        val uid = auth.currentUser?.uid
+            ?: (_authState.value as? AuthState.Authenticated)?.uid
+            ?: return
+        val localPhoto = prefs.getString("avatar_photo_$uid", null)
+            ?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+        if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.setProfilePhotoVisibility(uid, visibility)
+            ConnectApp.instance.firebaseRelay.syncProfileAvatar(
+                photoPath = localPhoto,
+                visibility = visibility,
+                clearPhotoIfNull = visibility == ProfilePhotoVisibility.NOBODY
+            )
+        }
+        val current = _authState.value
+        if (current is AuthState.Authenticated && current.uid == uid) {
+            _authState.value = current.copy(profilePhotoVisibility = visibility)
+        }
+    }
+
+    internal fun applyRemoteProfilePhotoVisibility(uid: String, visibility: ProfilePhotoVisibility) {
+        if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.setProfilePhotoVisibility(uid, visibility)
+        }
+        val current = _authState.value
+        if (current is AuthState.Authenticated && current.uid == uid) {
+            _authState.value = current.copy(profilePhotoVisibility = visibility)
+        }
+    }
+
+    fun updateDiscoverability(settings: DiscoverabilitySettings) {
+        val uid = auth.currentUser?.uid
+            ?: (_authState.value as? AuthState.Authenticated)?.uid
+            ?: return
+        if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.setDiscoverability(uid, settings)
+            ConnectApp.instance.firebaseRelay.syncDiscoverabilitySettings(settings)
+        }
+        val current = _authState.value
+        if (current is AuthState.Authenticated && current.uid == uid) {
+            _authState.value = current.copy(discoverability = settings)
+        }
+        scope.launch {
+            repository.updateDiscoverability(settings)
+        }
+    }
+
+    internal fun applyRemoteDiscoverability(uid: String, settings: DiscoverabilitySettings) {
+        if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.setDiscoverability(uid, settings)
+        }
+        val current = _authState.value
+        if (current is AuthState.Authenticated && current.uid == uid) {
+            _authState.value = current.copy(discoverability = settings)
+        }
+        scope.launch {
+            repository.updateDiscoverability(settings)
         }
     }
 
@@ -450,6 +535,7 @@ class AuthManager(
     fun updateProfilePhoto(uri: Uri?) {
         val user = auth.currentUser ?: return
         scope.launch {
+            var resolvedPath: String? = null
             if (uri == null) {
                 val old = prefs.getString("avatar_photo_${user.uid}", null)
                 LocalMediaManager.deleteLocalVaultFile(context, old)
@@ -458,7 +544,16 @@ class AuthManager(
                 val savedPath = LocalMediaManager.saveProfileAvatar(context, user.uid, uri)
                 if (savedPath != null) {
                     prefs.edit().putString("avatar_photo_${user.uid}", savedPath).apply()
+                    resolvedPath = savedPath
                 }
+            }
+            if (ConnectApp.isInitialized) {
+                val visibility = ConnectApp.instance.chatPreferences.getProfilePhotoVisibility(user.uid)
+                ConnectApp.instance.firebaseRelay.syncProfileAvatar(
+                    photoPath = resolvedPath,
+                    visibility = visibility,
+                    clearPhotoIfNull = (uri == null)
+                )
             }
             handleSignedInUser(user)
         }

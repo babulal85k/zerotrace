@@ -13,3 +13,8 @@
 .externalNativeBuild
 .cxx
 local.properties
+functions/node_modules/
+firebase-debug.log
+firebase-debug.*.log
+database-debug.log
+database-debug.*.log

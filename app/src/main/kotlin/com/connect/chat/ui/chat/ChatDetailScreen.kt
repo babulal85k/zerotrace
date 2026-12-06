@@ -205,6 +205,7 @@ fun ChatDetailScreen(
     val hasPinSet by appLockManager.hasPinSet.collectAsStateWithLifecycle()
     val incomingDrafts by relayManager.incomingLiveDrafts.collectAsStateWithLifecycle()
     val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
+    val contactAvatarPhotos by relayManager.contactAvatarPhotos.collectAsStateWithLifecycle()
     val incomingLiveDraft = incomingDrafts[contactId]
     val livePresence = contactPresence[contactId]
     val isContactOnline = livePresence?.isOnline ?: false
@@ -1027,6 +1028,7 @@ fun ChatDetailScreen(
                             seed = contactId,
                             size = 42.dp,
                             isOnline = isContactOnline && !isBlocked,
+                            photoPath = if (!isBlocked) contactAvatarPhotos[contactId] else null,
                             accentRing = isContactOnline && !isBlocked
                         )
 

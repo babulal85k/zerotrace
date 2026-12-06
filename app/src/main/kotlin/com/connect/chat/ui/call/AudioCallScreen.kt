@@ -67,6 +67,7 @@ fun AudioCallScreen(
     val app = ConnectApp.instance
     val callManager = app.callManager
     val callSession by callManager.currentCall.collectAsStateWithLifecycle()
+    val contactAvatarPhotos by app.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
 
     var hasMicPermission by remember {
         mutableStateOf(PermissionUtils.hasMicPermission(context))
@@ -194,7 +195,8 @@ fun AudioCallScreen(
                     seed = contactId,
                     size = 130.dp,
                     isOnline = true,
-                    showOnlineBadge = false
+                    showOnlineBadge = false,
+                    photoPath = contactAvatarPhotos[contactId]
                 )
             }
 

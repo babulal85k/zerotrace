@@ -20,6 +20,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.IncomingCallEvent
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.ui.theme.GlassCard
@@ -43,6 +46,12 @@ fun IncomingCallDialog(
     onDecline: () -> Unit
 ) {
     val tokens = LocalZeroTraceTokens.current
+    val avatarPhotos = if (ConnectApp.isInitialized) {
+        val map by ConnectApp.instance.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
+        map
+    } else {
+        emptyMap()
+    }
 
     Dialog(
         onDismissRequest = onDecline,
@@ -67,6 +76,7 @@ fun IncomingCallDialog(
                     seed = callEvent.callerId,
                     size = 76.dp,
                     isOnline = true,
+                    photoPath = avatarPhotos[callEvent.callerId],
                     modifier = Modifier.blueGlow(tokens.primaryAccent, alpha = 0.28f)
                 )
 

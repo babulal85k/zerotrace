@@ -8,12 +8,17 @@ import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.data.local.LocalMediaManager
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
+import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.DiscoverabilityVisibility
+import com.connect.chat.data.local.models.DiscoverySearchChannel
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.connect.chat.data.local.models.StatusItem
 import com.connect.chat.data.local.models.StatusMediaType
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -26,8 +31,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class IncomingCallEvent(
     val callId: String,
@@ -95,6 +109,15 @@ class FirebaseRelayManager(
     private var callsRef: DatabaseReference? = null
     private var liveRef: DatabaseReference? = null
     private var activityRef: DatabaseReference? = null
+    private var blocksRef: DatabaseReference? = null
+    private var contactsRef: DatabaseReference? = null
+    private var avatarsRef: DatabaseReference? = null
+
+    @Volatile
+    private var functionsBaseUrl: String = FirebaseTransitConfig().functionsBaseUrl
+
+    private val _searchRevision = MutableStateFlow(0L)
+    val searchRevision = _searchRevision.asStateFlow()
 
     private val _connectionStatus = MutableStateFlow(FirebaseConnectionStatus.CONNECTING)
     val connectionStatus = _connectionStatus.asStateFlow()
@@ -117,7 +140,12 @@ class FirebaseRelayManager(
     private val _contactPresence = MutableStateFlow<Map<String, ContactPresence>>(emptyMap())
     val contactPresence = _contactPresence.asStateFlow()
 
+    private val _contactAvatarPhotos = MutableStateFlow<Map<String, String>>(emptyMap())
+    val contactAvatarPhotos = _contactAvatarPhotos.asStateFlow()
+
     private val contactPresenceListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    private val contactAvatarListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    private val contactAvatarUpdatedAt = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var isCurrentUserSuperAdmin = false
@@ -155,7 +183,7 @@ class FirebaseRelayManager(
 
     @Synchronized
     private fun ensureDatabaseInitialized(customDbUrl: String? = null): Boolean {
-        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null) {
+        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null && blocksRef != null && contactsRef != null && avatarsRef != null) {
             return true
         }
         return try {
@@ -176,6 +204,9 @@ class FirebaseRelayManager(
             callsRef = db.getReference("calls")
             liveRef = db.getReference("live")
             activityRef = db.getReference("activity")
+            blocksRef = db.getReference("blocks")
+            contactsRef = db.getReference("contacts")
+            avatarsRef = db.getReference("avatars")
 
             if (_connectionStatus.value != FirebaseConnectionStatus.CONNECTED) {
                 _connectionStatus.value = FirebaseConnectionStatus.CONNECTING
@@ -247,6 +278,9 @@ class FirebaseRelayManager(
             currentUserAvatarSeed = cleanAvatarSeed
 
             publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone, cleanStatus, cleanAvatarSeed)
+            pullRemoteDiscoverabilityIfPresent(uid)
+            pullRemoteAvatarVisibilityIfPresent(uid)
+            syncContactsAndBlocksToFirebase()
             setupPresence()
             listenForTransitMessages()
             listenForLiveText()
@@ -291,6 +325,15 @@ class FirebaseRelayManager(
         try {
             liveRef?.child(uid)?.removeValue()?.await()
         } catch (_: Exception) {}
+        try {
+            blocksRef?.child(uid)?.removeValue()?.await()
+        } catch (_: Exception) {}
+        try {
+            contactsRef?.child(uid)?.removeValue()?.await()
+        } catch (_: Exception) {}
+        try {
+            avatarsRef?.child(uid)?.removeValue()?.await()
+        } catch (_: Exception) {}
         isCurrentUserSuperAdmin = false
         currentUserId = ""
         currentUserEmail = ""
@@ -326,6 +369,7 @@ class FirebaseRelayManager(
         _adminActivity.value = emptyList()
         _adminDashboardError.value = null
         detachContactPresenceListeners()
+        detachContactAvatarListeners()
     }
 
     private fun detachContactPresenceListeners() {
@@ -334,6 +378,89 @@ class FirebaseRelayManager(
         }
         contactPresenceListeners.clear()
         _contactPresence.value = emptyMap()
+    }
+
+    private fun detachContactAvatarListeners() {
+        contactAvatarListeners.values.forEach { (ref, listener) ->
+            runCatching { ref.removeEventListener(listener) }
+        }
+        contactAvatarListeners.clear()
+        contactAvatarUpdatedAt.clear()
+        _contactAvatarPhotos.value = emptyMap()
+    }
+
+    fun observeContactsAvatars(contacts: List<Contact>) {
+        if (currentUserId.isBlank() || isCurrentUserSuperAdmin) return
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            val aRef = avatarsRef ?: return@launch
+
+            contacts.filter { it.isBlocked }.forEach { blocked ->
+                LocalMediaManager.deletePeerAvatar(context, blocked.id)
+                contactAvatarUpdatedAt.remove(blocked.id)
+                _contactAvatarPhotos.value -= blocked.id
+            }
+
+            val targetIds = contacts
+                .asSequence()
+                .filter { !it.isBlocked && it.id != currentUserId && !isDemoContact(it.id) }
+                .map { it.id }
+                .toSet()
+
+            val toRemove = contactAvatarListeners.keys.filter { it !in targetIds }
+            toRemove.forEach { cid ->
+                contactAvatarListeners.remove(cid)?.let { (ref, listener) ->
+                    runCatching { ref.removeEventListener(listener) }
+                }
+                contactAvatarUpdatedAt.remove(cid)
+                _contactAvatarPhotos.value -= cid
+            }
+
+            targetIds.forEach { cid ->
+                if (!contactAvatarListeners.containsKey(cid)) {
+                    val ref = aRef.child(cid)
+                    val listener = object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            scope.launch {
+                                val visibility = snapshot.child("visibility").getValue(String::class.java)
+                                    ?: ProfilePhotoVisibility.NOBODY.name
+                                val base64 = snapshot.child("photoBase64").getValue(String::class.java)
+                                val updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L
+
+                                if (!snapshot.exists() || visibility == ProfilePhotoVisibility.NOBODY.name || base64.isNullOrBlank()) {
+                                    LocalMediaManager.deletePeerAvatar(context, cid)
+                                    contactAvatarUpdatedAt.remove(cid)
+                                    _contactAvatarPhotos.value -= cid
+                                    return@launch
+                                }
+
+                                val existingPath = LocalMediaManager.getExistingPeerAvatarPath(context, cid)
+                                val cachedTs = contactAvatarUpdatedAt[cid]
+                                if (existingPath != null && cachedTs == updatedAt && updatedAt > 0L) {
+                                    _contactAvatarPhotos.value += (cid to existingPath)
+                                    return@launch
+                                }
+
+                                val saved = LocalMediaManager.savePeerAvatarFromBase64(context, cid, base64)
+                                if (saved != null) {
+                                    contactAvatarUpdatedAt[cid] = updatedAt
+                                    _contactAvatarPhotos.value += (cid to saved)
+                                }
+                            }
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            // Permission denied when peer switches to NOBODY, removes contact, or blocks us -> purge cached avatar immediately
+                            LocalMediaManager.deletePeerAvatar(context, cid)
+                            contactAvatarUpdatedAt.remove(cid)
+                            _contactAvatarPhotos.value -= cid
+                        }
+                    }
+                    contactAvatarListeners[cid] = ref to listener
+                    ref.addValueEventListener(listener)
+                }
+            }
+        }
     }
 
     fun observeContactsPresence(contacts: List<Contact>) {
@@ -545,6 +672,169 @@ class FirebaseRelayManager(
         }
     }
 
+    private fun currentDiscoverabilitySettings(uid: String): DiscoverabilitySettings {
+        return if (ConnectApp.isInitialized) {
+            ConnectApp.instance.chatPreferences.getDiscoverability(uid)
+        } else {
+            DiscoverabilitySettings()
+        }
+    }
+
+    private fun discoverabilityToMap(settings: DiscoverabilitySettings): Map<String, Any> = mapOf(
+        "visibility" to settings.visibility.name,
+        "searchableByUsername" to settings.searchableByUsername,
+        "searchableByEmail" to settings.searchableByEmail,
+        "searchableByPhone" to settings.searchableByPhone,
+        "contactDiscoveryEnabled" to settings.contactDiscoveryEnabled,
+        "updatedAt" to System.currentTimeMillis()
+    )
+
+    private suspend fun pullRemoteDiscoverabilityIfPresent(uid: String) {
+        runCatching {
+            val snap = usersRef?.child(uid)?.child("discoverability")?.get()?.await() ?: return
+            if (!snap.exists()) return
+            val visRaw = snap.child("visibility").getValue(String::class.java)
+                ?: DiscoverabilityVisibility.NOBODY.name
+            val visibility = runCatching { DiscoverabilityVisibility.valueOf(visRaw) }
+                .getOrDefault(DiscoverabilityVisibility.NOBODY)
+            val remote = DiscoverabilitySettings(
+                visibility = visibility,
+                searchableByUsername = snap.child("searchableByUsername").getValue(Boolean::class.java) ?: false,
+                searchableByEmail = snap.child("searchableByEmail").getValue(Boolean::class.java) ?: false,
+                searchableByPhone = snap.child("searchableByPhone").getValue(Boolean::class.java) ?: false,
+                contactDiscoveryEnabled = snap.child("contactDiscoveryEnabled").getValue(Boolean::class.java) ?: false
+            )
+            if (ConnectApp.isInitialized) {
+                ConnectApp.instance.authManager.applyRemoteDiscoverability(uid, remote)
+            }
+            _searchRevision.value++
+        }
+    }
+
+    fun syncDiscoverabilitySettings(settings: DiscoverabilitySettings) {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+        _searchRevision.value++
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            runCatching {
+                usersRef?.child(uid)?.child("discoverability")?.setValue(discoverabilityToMap(settings))?.await()
+                logUserActivity("PRIVACY_UPDATED", "Updated discoverability to ${settings.visibility.name}")
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to sync discoverability: ${err.message}")
+            }
+        }
+    }
+
+    private suspend fun pullRemoteAvatarVisibilityIfPresent(uid: String) {
+        runCatching {
+            val snap = avatarsRef?.child(uid)?.child("visibility")?.get()?.await() ?: return
+            if (!snap.exists()) return
+            val visRaw = snap.getValue(String::class.java) ?: return
+            val remoteVis = runCatching { ProfilePhotoVisibility.valueOf(visRaw) }.getOrNull() ?: return
+            if (ConnectApp.isInitialized) {
+                ConnectApp.instance.authManager.applyRemoteProfilePhotoVisibility(uid, remoteVis)
+            }
+        }
+    }
+
+    fun syncProfileAvatar(
+        photoPath: String?,
+        visibility: ProfilePhotoVisibility,
+        clearPhotoIfNull: Boolean = false
+    ) {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+        _searchRevision.value++
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            val ref = avatarsRef?.child(uid) ?: return@launch
+            runCatching {
+                val now = System.currentTimeMillis()
+                when {
+                    visibility == ProfilePhotoVisibility.NOBODY || (photoPath.isNullOrBlank() && clearPhotoIfNull) -> {
+                        ref.setValue(
+                            mapOf(
+                                "visibility" to visibility.name,
+                                "updatedAt" to now
+                            )
+                        ).await()
+                    }
+                    !photoPath.isNullOrBlank() -> {
+                        val encoded = LocalMediaManager.encodeProfileAvatarForRelay(photoPath)
+                        if (!encoded.isNullOrBlank()) {
+                            ref.setValue(
+                                mapOf(
+                                    "visibility" to visibility.name,
+                                    "photoBase64" to encoded,
+                                    "updatedAt" to now
+                                )
+                            ).await()
+                        } else {
+                            ref.child("visibility").setValue(visibility.name).await()
+                            ref.child("updatedAt").setValue(now).await()
+                        }
+                    }
+                    else -> {
+                        ref.child("visibility").setValue(visibility.name).await()
+                        ref.child("updatedAt").setValue(now).await()
+                    }
+                }
+                logUserActivity("AVATAR_VISIBILITY", "Profile photo visibility: ${visibility.name}")
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to sync profile avatar: ${err.message}")
+            }
+        }
+    }
+
+    fun syncContactRelationship(peerId: String, approved: Boolean) {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin || peerId.isBlank() || peerId == uid || isDemoContact(peerId)) return
+        _searchRevision.value++
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            val ref = contactsRef?.child(uid)?.child(peerId) ?: return@launch
+            runCatching {
+                if (approved) ref.setValue(true).await() else ref.removeValue().await()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to sync contact relationship ($peerId): ${err.message}")
+            }
+        }
+    }
+
+    fun syncContactBlock(targetId: String, blocked: Boolean) {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin || targetId.isBlank() || targetId == uid || isDemoContact(targetId)) return
+        _searchRevision.value++
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            val ref = blocksRef?.child(uid)?.child(targetId) ?: return@launch
+            runCatching {
+                if (blocked) ref.setValue(true).await() else ref.removeValue().await()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to sync block state ($targetId): ${err.message}")
+            }
+        }
+    }
+
+    private suspend fun syncContactsAndBlocksToFirebase() {
+        val uid = currentUserId
+        if (uid.isBlank() || isCurrentUserSuperAdmin) return
+        runCatching {
+            val saved = repository.getSavedContacts()
+                .filter { it.id != uid && !isDemoContact(it.id) && !it.isBlocked }
+            val contactsMap = saved.associate { it.id to true }
+            contactsRef?.child(uid)?.setValue(contactsMap.ifEmpty { null })?.await()
+
+            val blockedIds = repository.getBlockedContactIds()
+                .filter { it != uid && !isDemoContact(it) }
+            val blocksMap = blockedIds.associateWith { true }
+            blocksRef?.child(uid)?.setValue(blocksMap.ifEmpty { null })?.await()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed initial contacts/blocks sync: ${err.message}")
+        }
+    }
+
     private fun publishUserDirectoryEntry(
         uid: String,
         name: String,
@@ -561,11 +851,15 @@ class FirebaseRelayManager(
             val digits = cleanPhone.filter { it.isDigit() }
             val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
             val connectId = cleanEmail.ifBlank { cleanPhone }.ifBlank { phoneOrHandle }.ifBlank { uid }
+            val usernameRaw = cleanName.trim().removePrefix("@")
+            val disc = currentDiscoverabilitySettings(uid)
 
             val profileMap = mapOf(
                 "uid" to uid,
                 "name" to cleanName,
                 "nameLower" to cleanName.lowercase(),
+                "username" to usernameRaw,
+                "usernameLower" to usernameRaw.lowercase(),
                 "phoneOrHandle" to connectId,
                 "connectId" to connectId,
                 "email" to cleanEmail,
@@ -573,7 +867,8 @@ class FirebaseRelayManager(
                 "phoneDigits" to digits,
                 "phoneLast10" to last10,
                 "statusMessage" to statusMessage.take(200),
-                "avatarSeed" to avatarSeed.take(128)
+                "avatarSeed" to avatarSeed.take(128),
+                "discoverability" to discoverabilityToMap(disc)
             )
             usersRef?.child(uid)?.setValue(profileMap)
         } catch (e: Exception) {
@@ -581,87 +876,194 @@ class FirebaseRelayManager(
         }
     }
 
-    private fun snapshotToContact(child: DataSnapshot): Contact? {
-        val uid = child.child("uid").getValue(String::class.java) ?: child.key ?: return null
-        if (uid == currentUserId) return null
-        val name = child.child("name").getValue(String::class.java) ?: "ZeroTrace User"
-        val email = child.child("email").getValue(String::class.java).orEmpty().trim().lowercase()
-        val phone = child.child("phoneNumber").getValue(String::class.java).orEmpty().trim()
-        val rawHandle = child.child("phoneOrHandle").getValue(String::class.java).orEmpty().trim()
-        val avatarSeed = child.child("avatarSeed").getValue(String::class.java).orEmpty().trim().ifBlank { uid }
-        val primaryHandle = email.ifBlank { phone }.ifBlank { rawHandle }.ifBlank { uid }
+    private suspend fun getFirebaseIdToken(forceRefresh: Boolean = false): String {
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: throw IllegalStateException("Authentication required to search users.")
+        return user.getIdToken(forceRefresh).await().token
+            ?: throw IllegalStateException("Unable to obtain authentication token.")
+    }
 
-        return Contact(
-            id = uid,
-            name = name,
-            phoneOrHandle = primaryHandle,
-            email = email,
-            phoneNumber = phone,
-            statusMessage = "",
-            avatarSeed = avatarSeed,
-            isOnline = true,
-            isSaved = false
-        )
+    private suspend fun postJsonToBackend(endpoint: String, payload: JSONObject): JSONObject =
+        withContext(Dispatchers.IO) {
+            fun executeCall(token: String): Pair<Int, String> {
+                val url = URL("${functionsBaseUrl.trimEnd('/')}/$endpoint")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 15_000
+                    doOutput = true
+                    useCaches = false
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Cache-Control", "no-store")
+                    setRequestProperty("Pragma", "no-cache")
+                }
+                try {
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                        writer.write(payload.toString())
+                        writer.flush()
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+                    }.orEmpty()
+                    return code to body
+                } finally {
+                    conn.disconnect()
+                }
+            }
+
+            var token = getFirebaseIdToken(forceRefresh = false)
+            var (code, body) = executeCall(token)
+            if (code == 401) {
+                token = getFirebaseIdToken(forceRefresh = true)
+                val retry = executeCall(token)
+                code = retry.first
+                body = retry.second
+            }
+
+            if (code !in 200..299) {
+                val serverErr = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                val message = when (code) {
+                    401 -> serverErr ?: "Unauthorized search request."
+                    429 -> serverErr ?: "Too many discovery requests. Please wait a moment."
+                    400 -> serverErr ?: "Invalid discovery query."
+                    else -> serverErr ?: "Discovery backend unavailable (HTTP $code)."
+                }
+                throw IllegalStateException(message)
+            }
+
+            if (body.isBlank()) JSONObject() else JSONObject(body)
+        }
+
+    private suspend fun parseSanitizedDiscoveryResults(json: JSONObject, blockedIds: Set<String>): List<Contact> {
+        val arr = json.optJSONArray("results") ?: return emptyList()
+        val list = mutableListOf<Contact>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val uid = obj.optString("uid").trim()
+            if (uid.isBlank() || uid == currentUserId || uid in blockedIds) continue
+            val displayName = obj.optString("displayName").trim().ifBlank { "ZeroTrace User" }
+            val username = obj.optString("username").trim().removePrefix("@")
+            val avatarSeed = obj.optString("avatarSeed").trim().ifBlank { uid }
+            val avatarBase64 = obj.optString("avatarPhotoBase64").trim()
+            if (avatarBase64.isNotBlank()) {
+                val savedPath = LocalMediaManager.savePeerAvatarFromBase64(context, uid, avatarBase64)
+                if (savedPath != null) {
+                    _contactAvatarPhotos.value += (uid to savedPath)
+                }
+            } else if (repository.getContact(uid)?.isSaved != true) {
+                LocalMediaManager.deletePeerAvatar(context, uid)
+                _contactAvatarPhotos.value -= uid
+            }
+            val matchedBy = obj.optString("matchedBy").trim().uppercase()
+            val matchHint = when (matchedBy) {
+                "USERNAME" -> "Matched by username"
+                "EMAIL" -> "Matched by email"
+                "PHONE" -> "Matched by phone"
+                "CONTACT_DISCOVERY" -> "Matched via contacts"
+                else -> "Discoverable user"
+            }
+            val safeHandle = if (username.isNotBlank()) "@$username" else "ZeroTrace ID • ${uid.take(8)}"
+
+            // Zero PII: email & phoneNumber are NEVER populated from public search responses.
+            list.add(
+                Contact(
+                    id = uid,
+                    name = displayName,
+                    phoneOrHandle = safeHandle,
+                    email = "",
+                    phoneNumber = "",
+                    statusMessage = matchHint,
+                    avatarSeed = avatarSeed,
+                    isOnline = false,
+                    isSaved = false,
+                    isBlocked = false
+                )
+            )
+        }
+        return list
     }
 
     /**
-     * Security-hardened user search:
-     * Never downloads or enumerates the full /users directory.
-     * Executes exact indexed queries only when the caller enters a valid Email ID,
-     * Mobile Number (>= 7 digits), or full Name (>= 3 characters).
+     * Backend-enforced discovery search via Cloud Functions.
+     * Never queries /users directly from client, never caches unapproved profiles,
+     * and never returns phone numbers or email addresses in search results.
      */
-    suspend fun searchUsersByEmailOrPhone(rawQuery: String): List<Contact> {
+    suspend fun searchUsersByEmailOrPhone(
+        rawQuery: String,
+        channel: DiscoverySearchChannel = DiscoverySearchChannel.AUTO
+    ): List<Contact> {
         val query = rawQuery.trim()
         if (query.isBlank()) return emptyList()
 
-        ensureDatabaseInitialized()
-        val ref = usersRef ?: return emptyList()
+        val payload = JSONObject()
+            .put("query", query)
+            .put("channel", channel.name)
 
-        val results = LinkedHashMap<String, Contact>()
-        suspend fun queryExact(field: String, value: String) {
-            if (value.isBlank()) return
-            runCatching {
-                val snap = ref.orderByChild(field).equalTo(value).get().await()
-                for (child in snap.children) {
-                    snapshotToContact(child)?.let { contact ->
-                        results[contact.id] = contact
-                    }
+        val response = postJsonToBackend("searchDiscoverableUsers", payload)
+        val blockedIds = repository.getBlockedContactIds()
+        val results = parseSanitizedDiscoveryResults(response, blockedIds)
+        logUserActivity("USER_SEARCH", "Backend discovery (${channel.name}, ${results.size} match)")
+        return results
+    }
+
+    /**
+     * Batch contact-based discovery via Cloud Functions.
+     * Respects recipient visibility, contactDiscoveryEnabled, and bidirectional blocks.
+     */
+    suspend fun discoverContactsFromAddressBook(identifiers: List<Pair<String, String>>): List<Contact> {
+        if (identifiers.isEmpty()) return emptyList()
+        val blockedIds = repository.getBlockedContactIds()
+        val combined = LinkedHashMap<String, Contact>()
+
+        identifiers.chunked(50).forEach { chunk ->
+            val arr = JSONArray()
+            chunk.forEach { (type, value) ->
+                if (value.isNotBlank()) {
+                    arr.put(JSONObject().put("type", type).put("value", value.trim()))
                 }
-            }.onFailure { err ->
-                Log.w(TAG, "Indexed user search ($field) skipped: ${err.message}")
+            }
+            if (arr.length() == 0) return@forEach
+            val response = postJsonToBackend("discoverContacts", JSONObject().put("identifiers", arr))
+            parseSanitizedDiscoveryResults(response, blockedIds).forEach { c ->
+                combined[c.id] = c
             }
         }
+        return combined.values.toList()
+    }
 
-        val normalizedLower = query.lowercase()
-        val queryDigits = query.filter { it.isDigit() }
-        val looksLikePhone = queryDigits.length >= 7 && query.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
-
-        when {
-            query.contains("@") -> {
-                val localPart = normalizedLower.substringBefore("@")
-                val domainPart = normalizedLower.substringAfter("@")
-                if (localPart.isNotBlank() && domainPart.contains(".")) {
-                    queryExact("email", normalizedLower)
-                    queryExact("connectId", normalizedLower)
-                }
+    /**
+     * Re-verifies a cached remote search result right before saving/connecting,
+     * preventing stale cached search results from exposing newly hidden or blocked users.
+     */
+    suspend fun verifyTargetDiscoverable(
+        targetUid: String,
+        channel: DiscoverySearchChannel = DiscoverySearchChannel.USERNAME
+    ): Boolean {
+        if (targetUid.isBlank() || targetUid == currentUserId) return false
+        if (targetUid in repository.getBlockedContactIds()) return false
+        val payload = JSONObject()
+            .put("targetUid", targetUid)
+            .put("channel", channel.name)
+        val response = postJsonToBackend("verifyDiscoverableTarget", payload)
+        val discoverable = response.optBoolean("discoverable", false)
+        val profile = response.optJSONObject("profile")
+        val avatarBase64 = profile?.optString("avatarPhotoBase64")?.trim().orEmpty()
+        if (!discoverable || avatarBase64.isBlank()) {
+            if (repository.getContact(targetUid)?.isSaved != true) {
+                LocalMediaManager.deletePeerAvatar(context, targetUid)
+                _contactAvatarPhotos.value -= targetUid
             }
-            looksLikePhone -> {
-                val cleanPhone = query.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
-                queryExact("phoneNumber", cleanPhone)
-                queryExact("phoneDigits", queryDigits)
-                queryExact("connectId", cleanPhone)
-                if (queryDigits.length >= 10) {
-                    queryExact("phoneLast10", queryDigits.takeLast(10))
-                }
-            }
-            query.length >= 3 -> {
-                queryExact("nameLower", normalizedLower)
-                queryExact("name", query)
+        } else {
+            val savedPath = LocalMediaManager.savePeerAvatarFromBase64(context, targetUid, avatarBase64)
+            if (savedPath != null) {
+                _contactAvatarPhotos.value += (targetUid to savedPath)
             }
         }
-
-        logUserActivity("USER_SEARCH", "Directory lookup (${results.size} match)")
-        return results.values.toList()
+        return discoverable
     }
 
     fun refreshPresenceVisibility() {

@@ -149,6 +149,7 @@ fun StatusTabContent(
     myName: String,
     myAvatarSeed: String,
     myAvatarPhotoPath: String?,
+    contactAvatarPhotos: Map<String, String> = emptyMap(),
     savedContactsCount: Int,
     statuses: List<StatusItem>,
     openCreatorTrigger: Int = 0,
@@ -562,6 +563,7 @@ fun StatusTabContent(
             StatusViewerDialog(
                 group = latestGroup,
                 isOwnStatus = latestGroup.ownerId == myUserId,
+                avatarPhotoPath = if (latestGroup.ownerId == myUserId) myAvatarPhotoPath else contactAvatarPhotos[latestGroup.ownerId],
                 context = context,
                 onDismiss = { activeViewerGroup = null },
                 onMarkViewed = onMarkStatusViewed,
@@ -576,7 +578,7 @@ fun StatusTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 108.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Top Compact Privacy Bar + Quick Compose Actions
@@ -714,6 +716,7 @@ fun StatusTabContent(
                 items(contactGroups, key = { "story_tile_${it.ownerId}" }) { group ->
                     ContactStoryTile(
                         group = group,
+                        avatarPhotoPath = contactAvatarPhotos[group.ownerId],
                         context = context,
                         onClick = { activeViewerGroup = group }
                     )
@@ -841,6 +844,7 @@ fun StatusTabContent(
             items(recentGroups, key = { "recent_${it.ownerId}" }) { group ->
                 StatusGroupRow(
                     group = group,
+                    avatarPhotoPath = contactAvatarPhotos[group.ownerId],
                     context = context,
                     onClick = { activeViewerGroup = group }
                 )
@@ -860,6 +864,7 @@ fun StatusTabContent(
             items(viewedGroups, key = { "viewed_${it.ownerId}" }) { group ->
                 StatusGroupRow(
                     group = group,
+                    avatarPhotoPath = contactAvatarPhotos[group.ownerId],
                     context = context,
                     onClick = { activeViewerGroup = group }
                 )
@@ -1030,6 +1035,7 @@ private fun MyStoryTile(
 @Composable
 private fun ContactStoryTile(
     group: StatusGroup,
+    avatarPhotoPath: String?,
     context: Context,
     onClick: () -> Unit
 ) {
@@ -1076,6 +1082,7 @@ private fun ContactStoryTile(
                     seed = group.ownerAvatarSeed,
                     size = 34.dp,
                     showOnlineBadge = false,
+                    photoPath = avatarPhotoPath,
                     accentRing = group.hasUnviewed
                 )
                 if (group.items.size > 1) {
@@ -1322,6 +1329,7 @@ private fun StatusMiniPreview(
 @Composable
 private fun StatusGroupRow(
     group: StatusGroup,
+    avatarPhotoPath: String?,
     context: Context,
     onClick: () -> Unit
 ) {
@@ -1353,6 +1361,7 @@ private fun StatusGroupRow(
                 seed = group.ownerAvatarSeed,
                 size = 50.dp,
                 showOnlineBadge = false,
+                photoPath = avatarPhotoPath,
                 accentRing = group.hasUnviewed
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -1696,6 +1705,7 @@ private fun MediaStatusCaptionDialog(
 private fun StatusViewerDialog(
     group: StatusGroup,
     isOwnStatus: Boolean,
+    avatarPhotoPath: String?,
     context: Context,
     onDismiss: () -> Unit,
     onMarkViewed: (String) -> Unit,
@@ -1961,6 +1971,7 @@ private fun StatusViewerDialog(
                             seed = group.ownerAvatarSeed,
                             size = 36.dp,
                             showOnlineBadge = false,
+                            photoPath = avatarPhotoPath,
                             accentRing = true
                         )
                         Spacer(modifier = Modifier.width(10.dp))

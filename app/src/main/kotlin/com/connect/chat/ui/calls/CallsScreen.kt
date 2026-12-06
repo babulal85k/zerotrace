@@ -70,6 +70,7 @@ private enum class CallFilter(val label: String) {
 @Composable
 fun CallsTabContent(
     calls: List<CallRecord>,
+    contactAvatarPhotos: Map<String, String> = emptyMap(),
     onCallBack: (CallRecord, CallType) -> Unit,
     onNewCall: () -> Unit
 ) {
@@ -110,7 +111,7 @@ fun CallsTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 108.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Call Summary Telemetry Strip
@@ -307,6 +308,7 @@ fun CallsTabContent(
                                 seed = call.contactAvatarSeed,
                                 size = 48.dp,
                                 showOnlineBadge = false,
+                                photoPath = contactAvatarPhotos[call.contactId],
                                 accentRing = call.callType == CallType.VIDEO
                             )
                             Spacer(modifier = Modifier.width(12.dp))

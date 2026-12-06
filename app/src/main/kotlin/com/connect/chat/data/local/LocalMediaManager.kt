@@ -945,6 +945,85 @@ object LocalMediaManager {
         }
     }
 
+    /**
+     * Encodes the user's local profile photo into a compact JPEG Base64 string
+     * (max 256x256, <= 82 KB raw / ~110K Base64 chars) safe for Firebase RTDB /avatars.
+     */
+    suspend fun encodeProfileAvatarForRelay(localPath: String?): String? = withContext(Dispatchers.IO) {
+        if (localPath.isNullOrBlank()) return@withContext null
+        try {
+            val file = File(localPath)
+            if (!file.exists() || file.length() == 0L) return@withContext null
+            val bytes = file.readBytes()
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, 256, 256)
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return@withContext null
+            val maxDim = maxOf(decoded.width, decoded.height)
+            val scaled = if (maxDim > 256) {
+                val ratio = 256f / maxDim.toFloat()
+                val w = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val h = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            var encodedBytes: ByteArray = ByteArray(0)
+            for (quality in listOf(78, 65, 52, 40)) {
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                encodedBytes = baos.toByteArray()
+                if (encodedBytes.size <= 82_000) break
+            }
+            scaled.recycle()
+            if (encodedBytes.isEmpty() || encodedBytes.size > 85_000) return@withContext null
+            Base64.encodeToString(encodedBytes, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to encode profile avatar for relay: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun savePeerAvatarFromBase64(
+        context: Context,
+        peerUid: String,
+        base64: String?
+    ): String? = withContext(Dispatchers.IO) {
+        if (peerUid.isBlank() || base64.isNullOrBlank()) return@withContext null
+        try {
+            val raw = Base64.decode(base64.trim(), Base64.DEFAULT)
+            if (raw.isEmpty() || raw.size > 120_000) return@withContext null
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@withContext null
+            val destFile = File(mediaDir(context), "peer_avatar_${sanitizeFileName(peerUid)}.jpg")
+            destFile.outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            }
+            bmp.recycle()
+            destFile.absolutePath
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to save peer avatar for $peerUid: ${e.message}")
+            null
+        }
+    }
+
+    fun getExistingPeerAvatarPath(context: Context, peerUid: String): String? {
+        if (peerUid.isBlank()) return null
+        val file = File(mediaDir(context), "peer_avatar_${sanitizeFileName(peerUid)}.jpg")
+        return if (file.exists() && file.length() > 0L) file.absolutePath else null
+    }
+
+    fun deletePeerAvatar(context: Context, peerUid: String) {
+        if (peerUid.isBlank()) return
+        runCatching {
+            val file = File(mediaDir(context), "peer_avatar_${sanitizeFileName(peerUid)}.jpg")
+            if (file.exists()) file.delete()
+        }
+    }
+
     fun deleteLocalVaultFile(context: Context, pathOrUri: String?) {
         if (pathOrUri.isNullOrBlank() || pathOrUri.startsWith("content://")) return
         runCatching {

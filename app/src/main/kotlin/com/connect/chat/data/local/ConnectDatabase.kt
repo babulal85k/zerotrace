@@ -10,6 +10,8 @@ import com.connect.chat.data.local.models.CallRecord
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
+import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.DiscoverabilityVisibility
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
@@ -32,15 +34,16 @@ import java.util.UUID
  */
 class ConnectDatabase(
     private val context: Context,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    dbName: String = DATABASE_NAME
+) : SQLiteOpenHelper(context, dbName, null, DATABASE_VERSION) {
 
     private val _dbChangeTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     val dbChangeTrigger = _dbChangeTrigger.asSharedFlow()
 
     companion object {
         const val DATABASE_NAME = "connect_device_vault.db"
-        const val DATABASE_VERSION = 6
+        const val DATABASE_VERSION = 7
 
         private const val TABLE_USERS = "users"
         private const val TABLE_CONTACTS = "contacts"
@@ -62,7 +65,12 @@ class ConnectDatabase(
                 phoneNumber TEXT NOT NULL DEFAULT '',
                 statusMessage TEXT NOT NULL,
                 avatarSeed TEXT NOT NULL,
-                isOnline INTEGER NOT NULL DEFAULT 1
+                isOnline INTEGER NOT NULL DEFAULT 1,
+                discoverabilityVisibility TEXT NOT NULL DEFAULT 'NOBODY',
+                searchableByUsername INTEGER NOT NULL DEFAULT 1,
+                searchableByEmail INTEGER NOT NULL DEFAULT 0,
+                searchableByPhone INTEGER NOT NULL DEFAULT 0,
+                contactDiscoveryEnabled INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -248,6 +256,13 @@ class ConnectDatabase(
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_vault_created ON $TABLE_VAULT_FILES (createdAt DESC)")
         }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN discoverabilityVisibility TEXT NOT NULL DEFAULT 'NOBODY'")
+            db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN searchableByUsername INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN searchableByEmail INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN searchableByPhone INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN contactDiscoveryEnabled INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     private fun notifyChanged() {
@@ -261,6 +276,19 @@ class ConnectDatabase(
         val cursor = db.query(TABLE_USERS, null, null, null, null, null, null, "1")
         cursor.use {
             if (it.moveToFirst()) {
+                val visRaw = runCatching {
+                    it.getString(it.getColumnIndexOrThrow("discoverabilityVisibility"))
+                }.getOrDefault(DiscoverabilityVisibility.NOBODY.name)
+                val visibility = runCatching {
+                    DiscoverabilityVisibility.valueOf(visRaw)
+                }.getOrDefault(DiscoverabilityVisibility.NOBODY)
+                val disc = DiscoverabilitySettings(
+                    visibility = visibility,
+                    searchableByUsername = runCatching { it.getInt(it.getColumnIndexOrThrow("searchableByUsername")) == 1 }.getOrDefault(true),
+                    searchableByEmail = runCatching { it.getInt(it.getColumnIndexOrThrow("searchableByEmail")) == 1 }.getOrDefault(false),
+                    searchableByPhone = runCatching { it.getInt(it.getColumnIndexOrThrow("searchableByPhone")) == 1 }.getOrDefault(false),
+                    contactDiscoveryEnabled = runCatching { it.getInt(it.getColumnIndexOrThrow("contactDiscoveryEnabled")) == 1 }.getOrDefault(false)
+                )
                 User(
                     id = it.getString(it.getColumnIndexOrThrow("id")),
                     name = it.getString(it.getColumnIndexOrThrow("name")),
@@ -269,7 +297,8 @@ class ConnectDatabase(
                     phoneNumber = it.getString(it.getColumnIndexOrThrow("phoneNumber")).takeIf { s -> s.isNotBlank() },
                     statusMessage = it.getString(it.getColumnIndexOrThrow("statusMessage")),
                     avatarSeed = it.getString(it.getColumnIndexOrThrow("avatarSeed")),
-                    isOnline = it.getInt(it.getColumnIndexOrThrow("isOnline")) == 1
+                    isOnline = it.getInt(it.getColumnIndexOrThrow("isOnline")) == 1,
+                    discoverability = disc
                 )
             } else {
                 // Initialize default user
@@ -298,6 +327,11 @@ class ConnectDatabase(
             put("statusMessage", user.statusMessage)
             put("avatarSeed", user.avatarSeed)
             put("isOnline", if (user.isOnline) 1 else 0)
+            put("discoverabilityVisibility", user.discoverability.visibility.name)
+            put("searchableByUsername", if (user.discoverability.searchableByUsername) 1 else 0)
+            put("searchableByEmail", if (user.discoverability.searchableByEmail) 1 else 0)
+            put("searchableByPhone", if (user.discoverability.searchableByPhone) 1 else 0)
+            put("contactDiscoveryEnabled", if (user.discoverability.contactDiscoveryEnabled) 1 else 0)
         }
         db.insertWithOnConflict(TABLE_USERS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
         notifyChanged()
@@ -315,6 +349,11 @@ class ConnectDatabase(
             put("statusMessage", user.statusMessage)
             put("avatarSeed", user.avatarSeed)
             put("isOnline", if (user.isOnline) 1 else 0)
+            put("discoverabilityVisibility", user.discoverability.visibility.name)
+            put("searchableByUsername", if (user.discoverability.searchableByUsername) 1 else 0)
+            put("searchableByEmail", if (user.discoverability.searchableByEmail) 1 else 0)
+            put("searchableByPhone", if (user.discoverability.searchableByPhone) 1 else 0)
+            put("contactDiscoveryEnabled", if (user.discoverability.contactDiscoveryEnabled) 1 else 0)
         }
         db.insertWithOnConflict(TABLE_USERS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
         notifyChanged()

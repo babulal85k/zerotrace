@@ -8,43 +8,6 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:143403177530:android:457996da622ad7a49bc703",
-        "android_client_info": {
-          "package_name": "com.connect.messenger"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "143403177530-1ctldbcs7bsde7nabuvj03qng7vjcssc.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.connect.messenger",
-            "certificate_hash": "8854126c4d28d51322d099fa8518c61c302e8edd"
-          }
-        },
-        {
-          "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyAjvlsK4RHk-AT0q3Bd_HXEuLrFpyggpc0"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
         "mobilesdk_app_id": "1:143403177530:android:bf75981e118d66269bc703",
         "android_client_info": {
           "package_name": "com.zerotrace.chat"
@@ -52,11 +15,43 @@
       },
       "oauth_client": [
         {
+          "client_id": "143403177530-h9ello14husvdduc7da642hc0r3sin5m.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.zerotrace.chat",
+            "certificate_hash": "c4e54e429517434023e21802d8ec7ea264b320ad"
+          }
+        },
+        {
+          "client_id": "143403177530-i6etthjkf6an4kb9ep9vq4c115jhspc7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.zerotrace.chat",
+            "certificate_hash": "cf0f831458cd18a3918bc02019d62ddf9b97e46f"
+          }
+        },
+        {
           "client_id": "143403177530-mm9a7jrong95bc152lc281rb5e6u9rs4.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.zerotrace.chat",
             "certificate_hash": "8854126c4d28d51322d099fa8518c61c302e8edd"
+          }
+        },
+        {
+          "client_id": "143403177530-us39uel6vftkv5sgid8qr3jh32m2f7mm.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.zerotrace.chat",
+            "certificate_hash": "2efa46532598c0fcc7cc82e1bf2c7a92292e7642"
+          }
+        },
+        {
+          "client_id": "143403177530-vlflqagkrs9k5aa54st7uo3qr6p75kjd.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.zerotrace.chat",
+            "certificate_hash": "17e3d19ce99d4018d661a11e39e6734f20e99e73"
           }
         },
         {

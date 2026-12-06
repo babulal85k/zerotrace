@@ -4,9 +4,12 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -282,22 +285,33 @@ fun MainNavigation() {
         )
       }
 
-      val animMs = if (reduceMotion) 0 else 220
+      val enterMs = if (reduceMotion) 0 else 280
+      val exitMs = if (reduceMotion) 0 else 190
+      val m3Emphasized = remember { CubicBezierEasing(0.2f, 0f, 0f, 1f) }
 
       NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
         transitionSpec = {
-          (slideInHorizontally(tween(animMs)) { it / 5 } + fadeIn(tween(animMs))) togetherWith
-            (slideOutHorizontally(tween(animMs)) { -it / 6 } + fadeOut(tween(animMs)))
+          (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { it / 6 } +
+            fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
+            (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { -it / 8 } +
+              scaleOut(targetScale = 0.96f, animationSpec = tween(exitMs)) +
+              fadeOut(tween(exitMs)))
         },
         popTransitionSpec = {
-          (slideInHorizontally(tween(animMs)) { -it / 6 } + fadeIn(tween(animMs))) togetherWith
-            (slideOutHorizontally(tween(animMs)) { it / 5 } + fadeOut(tween(animMs)))
+          (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { -it / 8 } +
+            scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs, easing = m3Emphasized)) +
+            fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
+            (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { it / 5 } +
+              fadeOut(tween(exitMs)))
         },
         predictivePopTransitionSpec = {
-          (slideInHorizontally(tween(animMs)) { -it / 6 } + fadeIn(tween(animMs))) togetherWith
-            (slideOutHorizontally(tween(animMs)) { it / 5 } + fadeOut(tween(animMs)))
+          (slideInHorizontally(tween(enterMs, easing = m3Emphasized)) { -it / 8 } +
+            scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs, easing = m3Emphasized)) +
+            fadeIn(tween(enterMs, easing = m3Emphasized))) togetherWith
+            (slideOutHorizontally(tween(exitMs, easing = m3Emphasized)) { it / 5 } +
+              fadeOut(tween(exitMs)))
         },
         entryProvider =
           entryProvider {

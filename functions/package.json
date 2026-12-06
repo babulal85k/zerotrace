@@ -1,0 +1,20 @@
+{
+  "name": "zerotrace-functions",
+  "description": "Backend-enforced account discoverability and privacy search endpoints for ZeroTrace",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test test/discoverability.test.js",
+    "test:emulator": "firebase emulators:exec --only database,auth,functions \"node --test test/emulator.test.js\""
+  },
+  "dependencies": {
+    "firebase-admin": "^13.4.0",
+    "firebase-functions": "^6.3.2"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4"
+  },
+  "private": true
+}

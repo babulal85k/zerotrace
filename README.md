@@ -1,38 +1,46 @@
-# Connect
+# ZeroTrace
 
-**Device-Only Private Messaging & Real-Time WebRTC Calling for Android**
+**Privacy-First, Device-Only Messaging, Encrypted Vault & Real-Time WebRTC Calling for Android**
 
-Connect is a WhatsApp-style Android chat, voice, and video calling app engineered around **zero cloud retention**: every chat message, contact, and call log lives strictly inside an on-device SQLite vault (`connect_device_vault.db`), while Firebase is used exclusively for authentication, searchable user IDs (Email & Mobile Number), ephemeral message transit, live typing streams, presence, and WebRTC signaling.
+ZeroTrace (`com.zerotrace.chat`, v1.14) is a privacy-focused Android messaging, status, and WebRTC voice/video calling application built around **zero cloud message retention**. Chats, contacts, call logs, and encrypted vault media live strictly on your device (`connect_device_vault.db` + AES-256-GCM `.ztvault` files), while Firebase handles authentication, backend-enforced account discoverability, avatar visibility, ephemeral message relay, presence, and WebRTC signaling.
+
+> **Latest Release:** See [`RELEASE_NOTES.md`](RELEASE_NOTES.md) for full details on **v1.14** (UI Overhaul v3.1, User-Controlled Account Discoverability, and Profile Photo Visibility).
 
 ---
 
 ## Key Features
 
-- **100% On-Device Storage (Zero Cloud Retention)**
-  - Messages, conversations, contacts, and call history are stored locally in SQLite (`ConnectDatabase`).
-  - Incoming messages dispatched via Firebase `/transit/{recipientId}/{messageId}` are saved to local SQLite and immediately deleted from Firebase.
-  - Built-in **Vault** tab displays real-time device storage metrics (messages, conversations, call records, local DB size, and `0 Bytes` cloud retention) with one-tap local purge.
+### 1. Zero-Cloud-Retention Messaging & Live Send
+- **On-Device SQLite Storage (`ConnectDatabase`, v7):** Conversations, messages, contacts, statuses, vault indexes, and call history are stored strictly on-device.
+- **Ephemeral Firebase Relay:** Outgoing messages travel temporarily through `/transit/{recipientId}/{messageId}`, are persisted to the recipient's local SQLite vault, and are deleted immediately upon delivery.
+- **Live Send (`⚡`):** Optional per-chat or global character-by-character typing stream over `/live/{recipientId}/{senderId}` with automatic commit and `onDisconnect` cleanup.
+- **Rich Chat Controls:** Pin, mute, archive/unarchive, lock individual chats, disappearing messages, read receipts, media attachments (camera, gallery photos/videos via Media3 hardware compression & inline ExoPlayer playback, voice notes, documents), and global in-app search.
 
-- **Email & Mobile Number as Searchable Connect User IDs**
-  - Sign in with **Phone OTP** or **Google Sign-In** (Credential Manager + Firebase Auth).
-  - Link both your **Email ID** and **Mobile Number** in **Settings** so others can find you via either ID.
-  - Mutual ID saving: users save each other's Connect ID before replying or starting audio/video calls.
+### 2. User-Controlled Account Discoverability (`Who Can Find Me?`)
+- Located in **Settings → Privacy Controls → Who Can Find Me?**:
+  - **Everyone** — Discoverable via enabled search methods (excluding blocked accounts).
+  - **My Contacts** — Only approved contacts can find you.
+  - **Nobody (Default)** — Hidden from all search and contact discovery while existing conversations continue working.
+- **4 Independent Discovery Controls:** Toggle **Search by username**, **Search by email**, **Search by phone number**, and **Contact-based discovery** independently.
+- **Backend-Enforced Privacy:** Locked `/users` RTDB rules prevent direct client scraping; all discovery queries run through Firebase Cloud Functions (`asia-southeast1`: `searchDiscoverableUsers`, `discoverContacts`, `verifyDiscoverableTarget`) with rate limiting, bidirectional `/blocks` enforcement, and sanitized responses (never leaking email, phone number, or internal IDs).
 
-- **Real-Time Chat & Live Send Mode**
-  - Standard instant messaging plus an optional **Live Send (`⚡`)** mode (per-chat toggle or global default in Settings).
-  - Streams typed text character-by-character via `/live/{recipientId}/{senderId}` and automatically commits and delivers the message on pause, Enter, or exit—no Send tap required.
+### 3. Profile Photo Visibility Controls
+- Located in **Settings → Privacy Controls → Profile Photo Visibility**:
+  - **Everyone** — Visible across chats, calls, status, and directory results (excluding blocked users).
+  - **My Contacts (Default)** — Visible only to approved contacts in your ZeroTrace contact list.
+  - **Nobody** — Profile photo stays strictly on your device and is omitted from Firebase.
+- **RTDB & Cache Enforcement:** Stored in `/avatars/$userId` as compact 256×256 JPEG payloads (`<= 120,000` Base64 chars) gated by RTDB `.read` rules and Cloud Functions; peer caches (`peer_avatar_<uid>.jpg`) are automatically purged if visibility tightens or a user is blocked.
 
-- **Real-Time WebRTC Audio & Video Calls**
-  - 1-on-1 peer-to-peer audio and video calling powered by `stream-webrtc-android` (`UNIFIED_PLAN`, hardware acoustic echo cancellation & noise suppression, Google STUN, front/back camera switching, mute, speaker toggle).
-  - Firebase Realtime Database (`/calls/{callId}`) handles offer/answer SDP and ICE candidate exchange, with global incoming call ringing across all screens.
+### 4. AES-256-GCM Encrypted Media Vault
+- Dedicated **Vault** tab powered by `VaultCryptoManager` using `AndroidKeyStore` (`zerotrace_vault_master_key`).
+- Encrypts imported photos, videos, audio, and documents into `.ztvault` (`ZTV1`) files on device with encrypted preview caching, App/Vault PIN + Biometric (`USE_BIOMETRIC`) / system credential lock, and one-tap local storage shredding.
 
-- **Chat Management, Lock & Privacy Controls**
-  - **Pin**, **Archive / Unarchive** (collapsible `Archived` section), and **Delete Chat**.
-  - **Delete Saved Contact ID** (wipes contact ID + local chat history) and **Delete My Connect User ID** (removes Firebase directory/presence/transit/live nodes, deletes Firebase Auth user, and clears the local vault).
-  - **App Lock & Individual Chat Lock**: protect the entire app or individual chats with a 4–6 digit PIN (SHA-256) or system device credentials (`KeyguardManager`).
+### 5. Real-Time WebRTC Audio & Video Calling & Status
+- **1-on-1 WebRTC Calling:** Powered by `stream-webrtc-android` (`UNIFIED_PLAN`, acoustic echo cancellation, noise suppression, front/back camera switching, mute/speaker routing) with Firebase `/calls/{callId}` SDP/ICE signaling, background foreground service, and lock-screen `IncomingCallActivity`.
+- **Saved-Contacts-Only Status:** Share expiring 24-hour text, photo, camera, and video status updates with saved contacts.
 
-- **Runtime Permissions**
-  - Cross-API-level permission handling for Microphone, Camera, Photos/Videos (`PickVisualMedia` & Android 14+ Selected Photos Access), local Files (`OpenDocument`), and Notifications.
+### 6. Midnight Navy + Electric Blue Material 3 UI
+- 5-tab navigation shell (**Chats**, **Status**, **Calls**, **Vault**, **Settings**) built with Jetpack Compose, Navigation 3, dark Midnight Navy (`#061426`) + Electric Blue (`#0878F9`) + Cyan (`#19C8FF`) tokens, light mode companion palette, reduced-motion accessibility option, and edge-to-edge system bar insets.
 
 ---
 
@@ -40,100 +48,92 @@ Connect is a WhatsApp-style Android chat, voice, and video calling app engineere
 
 | Layer | Technology |
 | --- | --- |
-| **Language & UI** | Kotlin 2.3, Jetpack Compose (Material 3), Navigation 3 |
-| **Local Vault** | Android `SQLiteOpenHelper` (`connect_device_vault.db`, v3) + `StateFlow` |
-| **Auth** | Firebase Auth (Phone OTP, Google Sign-In via Android Credential Manager) |
-| **Realtime Relay & Signaling** | Firebase Realtime Database (`/users`, `/transit`, `/live`, `/presence`, `/calls`) |
-| **Audio & Video Calling** | WebRTC (`io.getstream:stream-webrtc-android:1.3.10`) |
-| **Min / Target / Compile SDK** | `minSdk 26` / `targetSdk 36` / `compileSdk 36` |
+| **Language & UI** | Kotlin `2.3.20`, Jetpack Compose (BOM `2026.03.01`), Material 3, Navigation 3 (`1.0.1`) |
+| **Build & SDK** | AGP `9.5.3`, JVM 17, `minSdk 26` / `targetSdk 36` / `compileSdk 36` |
+| **Local Storage & Crypto** | Android `SQLiteOpenHelper` (`connect_device_vault.db`, v7), `AndroidKeyStore` AES-256-GCM (`VaultCryptoManager`), `StateFlow` |
+| **Auth** | Firebase Auth (`25.0.0`) — Phone OTP, Google Sign-In (Credential Manager `1.6.0`), Email/Password |
+| **Realtime Relay & Rules** | Firebase Realtime Database (`23.0.0`, `asia-southeast1`) |
+| **Backend Functions** | Firebase Cloud Functions v2 (Node.js 22, `asia-southeast1`) |
+| **Calling & Media** | `stream-webrtc-android` (`1.3.10`), AndroidX Media3 (`1.11.1` Transformer + ExoPlayer) |
 
 ---
 
 ## Project Structure
 
 ```text
-app/src/main/kotlin/com/connect/chat/
-├── ConnectApp.kt                  # Application initialization (DB, Auth, Relay, WebRTC, Lock, Prefs)
-├── MainActivity.kt                # Single-activity Compose host
-├── Navigation.kt                  # Auth gate, App Lock gate, global IncomingCallDialog & Nav3 stack
-├── NavigationKeys.kt              # Type-safe Nav3 routes (Main, ChatDetail, AudioCall, VideoCall)
-├── data/
-│   ├── DataRepository.kt          # Repository contract
-│   ├── firebase/
-│   │   ├── AuthManager.kt         # Phone OTP, Google Sign-In, account deletion
-│   │   ├── FirebaseConfig.kt      # Connection status & RTDB defaults
-│   │   └── FirebaseRelayManager.kt# Directory search, ephemeral /transit, /live, /presence, /calls
-│   ├── local/
-│   │   ├── AppLockManager.kt      # PIN hash & App Lock state
-│   │   ├── ChatPreferences.kt     # Live Send default & per-chat preferences
-│   │   ├── ConnectDatabase.kt     # SQLite schema v3 & queries
-│   │   ├── LocalChatRepository.kt # Local vault repository + sample seeding
-│   │   └── models/Models.kt       # User, Contact, Conversation, Message, CallRecord, StorageStats
-│   └── webrtc/
-│       └── WebRtcCallManager.kt   # PeerConnection lifecycle, SDP/ICE queuing, camera/audio routing
-└── ui/
-    ├── auth/AuthScreen.kt         # Phone OTP & Google Sign-In UI
-    ├── call/
-    │   ├── AudioCallScreen.kt     # Voice call UI & controls
-    │   └── VideoCallScreen.kt     # Video call UI, PiP preview & SurfaceViewRenderer
-    ├── chat/ChatDetailScreen.kt   # Chat timeline, Live Send, media/file pickers, chat options
-    ├── common/                    # AvatarView, IncomingCallDialog, LockDialogs, NewChatDialog, PermissionUtils
-    ├── main/MainScreen.kt         # Chats (with Archived), Calls, Vault, and Settings tabs
-    └── theme/                     # Material 3 Connect color palette & typography
+zerotrace/
+├── app/src/main/kotlin/com/connect/chat/
+│   ├── ConnectApp.kt                   # App lifecycle, DB, Auth, Relay, WebRTC, notifications
+│   ├── MainActivity.kt                 # Single-activity Compose entry point & edge-to-edge setup
+│   ├── Navigation.kt                   # Auth gate, App Lock gate, global incoming call & Nav3 stack
+│   ├── NavigationKeys.kt               # Type-safe Nav3 destinations
+│   ├── data/
+│   │   ├── firebase/                   # AuthManager, FirebaseConfig, FirebaseRelayManager
+│   │   ├── local/                      # ConnectDatabase (v7), VaultCryptoManager, LocalMediaManager,
+│   │   │                               # LocalChatRepository, AppLockManager, ChatPreferences, Models
+│   │   └── webrtc/                     # WebRtcCallManager
+│   ├── service/                        # ConnectBackgroundService, ConnectNotificationManager, actions
+│   └── ui/
+│       ├── admin/                      # SuperAdminScreen
+│       ├── auth/                       # AuthScreen (Phone OTP, Google Sign-In, Email)
+│       ├── call/ & calls/              # AudioCallScreen, VideoCallScreen, IncomingCallActivity, CallsScreen
+│       ├── chat/                       # ChatDetailScreen (Live Send, Media3, disappearing timers)
+│       ├── common/ & components/       # AvatarView, LockDialogs, BiometricHelper, QrCodeView, Nav/FAB
+│       ├── main/                       # MainScreen (5-tab hub)
+│       ├── privacy/ & profile/         # DevicePrivacyInfoScreen, ProfileScreen
+│       ├── search/                     # GlobalSearchScreen
+│       ├── settings/                   # SettingsScreen, BlockedContactsScreen, StorageManagementScreen
+│       ├── status/                     # StatusScreen
+│       ├── theme/                      # Color, DesignTokens, GlassComponents, Theme, Type
+│       └── vault/                      # VaultScreen (AES-256-GCM encrypted media vault)
+├── functions/                          # Cloud Functions v2 (discoverability & avatar policy + tests)
+├── database.rules.json                 # RTDB security rules (/users, /avatars, /contacts, /blocks, /transit, /live, /calls)
+├── firebase.json                       # Firebase Database, Functions & Emulator suite config
+├── RELEASE_NOTES.md                    # Release changelog
+└── PRIVACY_POLICY.md                   # Privacy policy
 ```
 
 ---
 
-## Setup & Build
+## Setup, Build & Testing
 
 ### Prerequisites
-- Android Studio (with JDK 17+)
-- Android SDK 36
-- A Firebase project with:
-  - **Authentication** enabled for **Phone** and **Google** providers (and your debug/release SHA-1 registered)
-  - **Realtime Database** enabled
+- Android Studio with **JDK 17+** and **Android SDK 36**
+- **Node.js 22+** and Firebase CLI (`firebase-tools`) for Cloud Functions & Emulator tests
+- A Firebase project (`connect-cd680` or your own) with **Authentication** (Phone, Google, Email/Password) and **Realtime Database** enabled (`app/google-services.json` configured for `com.zerotrace.chat`)
 
-### Steps
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/babulal85k/Connect.git
-   cd Connect
-   ```
-2. **Configure Firebase**
-   - Ensure `app/google-services.json` matches your Firebase Android app (`com.connect.messenger`).
-   - Deploy `database.rules.json` in **Firebase Console → Realtime Database → Rules**.
-3. **Build & Run**
-   ```bash
-   ./gradlew testDebugUnitTest assembleDebug
-   ```
-   Or install directly onto a connected Android device/emulator:
-   ```bash
-   ./gradlew installDebug
-   ```
+### Android Build & Tests
+```bash
+# Unit tests & Debug APK
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 
----
+# Instrumented tests (requires connected device/emulator)
+./gradlew :app:connectedDebugAndroidTest
+```
 
-## Firebase Realtime Database Rules
+### Backend Cloud Functions & Security Rules Tests
+```bash
+cd functions
+npm install
+npm test
+npm run test:emulator
+```
 
-Security rules are tracked in [`database.rules.json`](database.rules.json):
-- `/users`: Indexed on `email`, `phoneNumber`, `phoneDigits`, `connectId`; users can only write their own profile node.
-- `/transit/{recipientId}/{messageId}`: Writeable by sender, readable/deletable by recipient (immediately pruned after local SQLite save).
-- `/live/{recipientId}/{senderId}`: Ephemeral live typing stream readable/writeable only by sender and recipient, with `onDisconnect().removeValue()`.
-- `/calls/{callId}`: Indexed on `calleeId`; readable and writeable only by `callerId` and `calleeId`.
+### Firebase Deployment Note
+Live deployment of Cloud Functions v2 (`functions/`) alongside [`database.rules.json`](database.rules.json) requires the Firebase project to be on the **Blaze (Pay-as-you-go)** plan:
+```bash
+firebase deploy --only database,functions --project connect-cd680
+```
+*(Do not deploy [`database.rules.json`](database.rules.json) to production independently before deploying `functions/`, as `/users` search relies on the Cloud Functions endpoints.)*
 
 ---
 
-## Privacy Policy
+## Privacy Policy & Developer
 
-See [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) for details on device-only storage, ephemeral Firebase transit, runtime permissions, and account/data deletion controls.
-
----
-
-## About & Developer
-
-- **App Name:** Connect
-- **Application ID:** `com.connect.messenger`
-- **Version:** `1.1`
-- **Developer:** Babu Lal Mandal
-- **Email:** [madhukarbabulal5@gmail.com](mailto:madhukarbabulal5@gmail.com)
-- **GitHub:** [https://github.com/babulal85k/Connect](https://github.com/babulal85k/Connect)
+- **App Name:** ZeroTrace
+- **Application ID:** `com.zerotrace.chat`
+- **Version:** `1.14` (`versionCode = 8`)
+- **Privacy Policy:** [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md)
+- **Release Notes:** [`RELEASE_NOTES.md`](RELEASE_NOTES.md)
+- **Developer:** Babu Lal Mandal — [madhukarbabulal5@gmail.com](mailto:madhukarbabulal5@gmail.com)
+- **Repository:** [https://github.com/babulal85k/Connect](https://github.com/babulal85k/Connect)

@@ -82,7 +82,7 @@ fun ZeroTraceBottomNav(
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = if (tokens.isDark) tokens.secondaryBg.copy(alpha = 0.92f) else tokens.surface.copy(alpha = 0.96f),
+            color = if (tokens.isDark) tokens.secondaryBg.copy(alpha = 0.94f) else tokens.surface.copy(alpha = 0.96f),
             shape = RoundedCornerShape(ZeroTraceRadius.pill),
             border = BorderStroke(
                 width = 0.9.dp,
@@ -148,6 +148,13 @@ fun ZeroTraceBottomNav(
                         label = "navBg_$index"
                     )
 
+                    val badgeLabel = when (tab.glyph) {
+                        ZeroTraceNavGlyph.CHATS -> "${tab.badgeCount} unread"
+                        ZeroTraceNavGlyph.STATUS -> "${tab.badgeCount} new"
+                        ZeroTraceNavGlyph.CALLS -> "${tab.badgeCount} missed"
+                        else -> "${tab.badgeCount}"
+                    }
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -164,7 +171,7 @@ fun ZeroTraceBottomNav(
                             .semantics {
                                 selected = isSelected
                                 contentDescription = if (tab.badgeCount > 0) {
-                                    "${tab.label}, ${tab.badgeCount} unread"
+                                    "${tab.label}, $badgeLabel"
                                 } else {
                                     tab.label
                                 }
@@ -206,9 +213,11 @@ fun ZeroTraceBottomNav(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .offset(x = 10.dp, y = (-5).dp)
+                                        .defaultMinSize(minWidth = 17.dp)
+                                        .height(16.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(tokens.primaryAccent)
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        .padding(horizontal = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(

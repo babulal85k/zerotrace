@@ -84,6 +84,68 @@ data class StatusItem(
 )
 
 @Serializable
+enum class DiscoverabilityVisibility(val label: String, val summary: String) {
+    EVERYONE(
+        label = "Everyone",
+        summary = "Anyone on ZeroTrace can find you using only the search methods you enable below."
+    ),
+    CONTACTS(
+        label = "My Contacts",
+        summary = "Only approved contacts can discover you through the search methods you enable below."
+    ),
+    NOBODY(
+        label = "Nobody",
+        summary = "Hide your account from all search and contact discovery. Existing conversations continue working."
+    )
+}
+
+@Serializable
+enum class ProfilePhotoVisibility(val label: String, val summary: String) {
+    EVERYONE(
+        label = "Everyone",
+        summary = "Anyone on ZeroTrace can see your profile photo (blocked contacts are always excluded)."
+    ),
+    CONTACTS(
+        label = "My Contacts",
+        summary = "Only approved contacts in your ZeroTrace list can see your profile photo."
+    ),
+    NOBODY(
+        label = "Nobody",
+        summary = "Your profile photo stays strictly on this device and is never shared."
+    )
+}
+
+@Serializable
+enum class DiscoverySearchChannel {
+    AUTO,
+    USERNAME,
+    EMAIL,
+    PHONE,
+    CONTACT_DISCOVERY
+}
+
+@Serializable
+data class DiscoverabilitySettings(
+    val visibility: DiscoverabilityVisibility = DiscoverabilityVisibility.NOBODY,
+    val searchableByUsername: Boolean = true,
+    val searchableByEmail: Boolean = false,
+    val searchableByPhone: Boolean = false,
+    val contactDiscoveryEnabled: Boolean = false
+) {
+    fun allowsChannel(channel: DiscoverySearchChannel): Boolean {
+        if (visibility == DiscoverabilityVisibility.NOBODY) return false
+        return when (channel) {
+            DiscoverySearchChannel.USERNAME -> searchableByUsername
+            DiscoverySearchChannel.EMAIL -> searchableByEmail
+            DiscoverySearchChannel.PHONE -> searchableByPhone
+            DiscoverySearchChannel.CONTACT_DISCOVERY -> contactDiscoveryEnabled
+            DiscoverySearchChannel.AUTO ->
+                searchableByUsername || searchableByEmail || searchableByPhone
+        }
+    }
+}
+
+@Serializable
 data class User(
     val id: String,
     val name: String,
@@ -92,7 +154,8 @@ data class User(
     val phoneNumber: String? = null,
     val statusMessage: String = "Hey there! I am using ZeroTrace (Device-Only Storage).",
     val avatarSeed: String = "me",
-    val isOnline: Boolean = true
+    val isOnline: Boolean = true,
+    val discoverability: DiscoverabilitySettings = DiscoverabilitySettings()
 )
 
 @Serializable

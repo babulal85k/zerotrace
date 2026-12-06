@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -68,7 +69,7 @@ fun AvatarView(
         }
     }
 
-    val avatarShape = if (size >= 44.dp) RoundedCornerShape((size.value * 0.34f).dp) else CircleShape
+    val avatarShape = RoundedCornerShape((size.value * 0.34f).coerceAtLeast(10f).dp)
 
     Box(
         modifier = modifier.size(size),
@@ -78,7 +79,7 @@ fun AvatarView(
             Modifier.border(
                 width = 1.6.dp,
                 brush = Brush.linearGradient(
-                    listOf(tokens.primaryAccent, tokens.secondaryAccent.copy(alpha = 0.7f))
+                    listOf(tokens.primaryAccent, tokens.secondaryAccent.copy(alpha = 0.72f))
                 ),
                 shape = avatarShape
             )
@@ -103,7 +104,7 @@ fun AvatarView(
             if (bitmap != null) {
                 Image(
                     bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = name,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -118,11 +119,12 @@ fun AvatarView(
         }
 
         if (showOnlineBadge && isOnline) {
-            val badgeSize = (size.value * 0.27f).coerceAtLeast(10f).dp
+            val badgeSize = (size.value * 0.26f).coerceIn(10f, 16f).dp
             Box(
                 modifier = Modifier
                     .size(badgeSize)
                     .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
                     .clip(CircleShape)
                     .background(tokens.success)
                     .border(2.dp, if (tokens.isDark) ZeroTraceMainBg else tokens.surface, CircleShape)

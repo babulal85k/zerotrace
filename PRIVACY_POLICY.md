@@ -40,7 +40,7 @@ This profile metadata is published to `/users/{uid}` in Firebase Realtime Databa
 Connect requests runtime permissions only when needed for the corresponding feature:
 - **Microphone (`RECORD_AUDIO`):** Voice notes, audio calls, and video calls.
 - **Camera (`CAMERA`):** Real-time video calls.
-- **Photos, Videos & Files (`READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, `READ_MEDIA_VISUAL_USER_SELECTED`, `READ_EXTERNAL_STORAGE` on older Android versions, and system document picker):** Selecting local media or files to attach in chats.
+- **Photos, Videos & Files (Android Photo Picker, `READ_MEDIA_AUDIO`, `READ_MEDIA_VISUAL_USER_SELECTED`, `READ_EXTERNAL_STORAGE` on Android 12 and lower, and system document picker):** Selecting local media or files to attach in chats.
 - **Notifications (`POST_NOTIFICATIONS`):** Displaying call/message alerts on supported Android versions.
 
 You can manage or revoke any permission at any time in your Android device's **App Settings**.

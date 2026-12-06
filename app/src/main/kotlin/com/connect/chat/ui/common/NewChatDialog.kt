@@ -50,7 +50,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -58,8 +57,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,7 +76,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.connect.chat.data.local.models.Contact
+import com.connect.chat.data.local.models.DiscoverySearchChannel
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceRadius
@@ -98,15 +103,20 @@ enum class NewChatSheetMode(val label: String, val icon: ImageVector) {
 private data class DeviceAddressContact(
     val id: String,
     val name: String,
-    val lookupHandle: String
+    val lookupHandle: String,
+    val identifierType: String
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewConversationBottomSheet(
     contacts: List<Contact>,
+    contactAvatarPhotos: Map<String, String> = emptyMap(),
     initialMode: NewChatSheetMode = NewChatSheetMode.FIND_PEOPLE,
-    onSearchRemoteUsers: suspend (String) -> List<Contact>,
+    searchRevision: Long = 0L,
+    onSearchRemoteUsers: suspend (String, DiscoverySearchChannel) -> List<Contact>,
+    onDiscoverContacts: suspend (List<Pair<String, String>>) -> List<Contact> = { emptyList() },
+    onVerifyDiscoverable: suspend (String, DiscoverySearchChannel) -> Boolean = { _, _ -> true },
     onDismiss: () -> Unit,
     onSaveContact: (Contact) -> Unit,
     onDeleteContact: (Contact) -> Unit = {},
@@ -118,19 +128,36 @@ fun NewConversationBottomSheet(
     val tokens = LocalZeroTraceTokens.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var resumeCounter by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeCounter++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var activeMode by remember(initialMode) { mutableStateOf(initialMode) }
     var searchQuery by remember { mutableStateOf("") }
     var remoteResults by remember { mutableStateOf<List<Contact>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var contactPendingDelete by remember { mutableStateOf<Contact?>(null) }
 
     var hasContactsPermission by remember { mutableStateOf(PermissionUtils.hasContactsPermission(context)) }
     var contactsPermissionDenied by remember { mutableStateOf(false) }
     var deviceContacts by remember { mutableStateOf<List<DeviceAddressContact>>(emptyList()) }
+    var discoveredBookContacts by remember { mutableStateOf<List<Contact>>(emptyList()) }
     var isLoadingDeviceContacts by remember { mutableStateOf(false) }
 
+    val blockedContactIds = remember(contacts) {
+        contacts.filter { it.isBlocked }.map { it.id }.toSet()
+    }
     val savedContactIds = remember(contacts) {
         contacts.filter { it.isSaved }.map { it.id }.toSet()
     }
@@ -146,49 +173,90 @@ fun NewConversationBottomSheet(
         contactsPermissionDenied = !granted
     }
 
-    LaunchedEffect(activeMode, hasContactsPermission) {
-        if (activeMode == NewChatSheetMode.FIND_CONTACTS && hasContactsPermission && deviceContacts.isEmpty()) {
+    LaunchedEffect(activeMode, hasContactsPermission, searchRevision, resumeCounter) {
+        if (activeMode == NewChatSheetMode.FIND_CONTACTS && hasContactsPermission) {
             isLoadingDeviceContacts = true
-            deviceContacts = readDeviceContacts(context)
+            searchError = null
+            val loaded = if (deviceContacts.isEmpty()) readDeviceContacts(context) else deviceContacts
+            deviceContacts = loaded
+            val pairs = loaded.map { it.identifierType to it.lookupHandle }
+            runCatching {
+                onDiscoverContacts(pairs)
+            }.onSuccess { matched ->
+                discoveredBookContacts = matched.filter { it.id !in blockedContactIds }
+            }.onFailure { err ->
+                discoveredBookContacts = emptyList()
+                searchError = err.localizedMessage
+            }
             isLoadingDeviceContacts = false
+        }
+    }
+
+    fun resolveChannel(mode: NewChatSheetMode, raw: String): DiscoverySearchChannel {
+        val trimmed = raw.trim()
+        val digits = trimmed.filter { it.isDigit() }
+        val hasOnlyPhoneChars = trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+        val looksLikePhone = digits.length >= 7 && hasOnlyPhoneChars
+        return when (mode) {
+            NewChatSheetMode.SEARCH_EMAIL -> DiscoverySearchChannel.EMAIL
+            NewChatSheetMode.SEARCH_USERNAME -> DiscoverySearchChannel.USERNAME
+            NewChatSheetMode.FIND_CONTACTS -> DiscoverySearchChannel.CONTACT_DISCOVERY
+            NewChatSheetMode.FIND_PEOPLE, NewChatSheetMode.NEW_CONVERSATION -> when {
+                trimmed.contains("@") && !trimmed.startsWith("@") -> DiscoverySearchChannel.EMAIL
+                looksLikePhone -> DiscoverySearchChannel.PHONE
+                else -> DiscoverySearchChannel.USERNAME
+            }
         }
     }
 
     fun isEligibleRemoteQuery(raw: String, mode: NewChatSheetMode): Boolean {
         val trimmed = raw.trim()
         val digits = trimmed.filter { it.isDigit() }
-        val looksLikePhone = digits.length >= 7 &&
-            trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+        val hasOnlyPhoneChars = trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+        val looksLikePhone = digits.length >= 7 && hasOnlyPhoneChars
         return when (mode) {
             NewChatSheetMode.SEARCH_EMAIL -> {
-                trimmed.contains("@") && trimmed.substringBefore("@").isNotBlank() &&
+                trimmed.contains("@") && !trimmed.startsWith("@") &&
+                    trimmed.substringBefore("@").isNotBlank() &&
                     trimmed.substringAfter("@").contains(".")
             }
-            NewChatSheetMode.SEARCH_USERNAME -> trimmed.length >= 3
+            NewChatSheetMode.SEARCH_USERNAME -> trimmed.removePrefix("@").length >= 3
             NewChatSheetMode.FIND_PEOPLE, NewChatSheetMode.NEW_CONVERSATION -> when {
-                trimmed.contains("@") -> {
+                trimmed.contains("@") && !trimmed.startsWith("@") -> {
                     trimmed.substringBefore("@").isNotBlank() && trimmed.substringAfter("@").contains(".")
                 }
                 looksLikePhone -> true
-                else -> trimmed.length >= 3
+                hasOnlyPhoneChars && digits.isNotEmpty() -> false
+                else -> trimmed.removePrefix("@").length >= 3
             }
             NewChatSheetMode.FIND_CONTACTS -> false
         }
     }
 
-    LaunchedEffect(searchQuery, activeMode) {
+    LaunchedEffect(searchQuery, activeMode, searchRevision, resumeCounter, blockedContactIds) {
         val trimmed = searchQuery.trim()
+        searchError = null
+        remoteResults = emptyList()
         if (!isEligibleRemoteQuery(trimmed, activeMode)) {
-            remoteResults = emptyList()
             isSearching = false
             hasSearched = false
             return@LaunchedEffect
         }
         delay(320)
         isSearching = true
-        remoteResults = onSearchRemoteUsers(trimmed)
-        isSearching = false
-        hasSearched = true
+        val channel = resolveChannel(activeMode, trimmed)
+        runCatching {
+            onSearchRemoteUsers(trimmed, channel)
+        }.onSuccess { found ->
+            remoteResults = found.filter { it.id !in blockedContactIds }
+            isSearching = false
+            hasSearched = true
+        }.onFailure { err ->
+            remoteResults = emptyList()
+            isSearching = false
+            hasSearched = true
+            searchError = err.localizedMessage ?: "Discovery search failed."
+        }
     }
 
     val displayedContacts = remember(searchQuery, savedContacts, remoteResults, activeMode) {
@@ -265,9 +333,7 @@ fun NewConversationBottomSheet(
                     shape = RoundedCornerShape(12.dp),
                     color = tokens.surface,
                     border = BorderStroke(0.75.dp, tokens.divider),
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clickable(onClick = onDismiss)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
@@ -290,12 +356,14 @@ fun NewConversationBottomSheet(
                         shape = RoundedCornerShape(12.dp),
                         color = if (selected) tokens.primaryAccent else tokens.surface,
                         border = BorderStroke(0.75.dp, if (selected) tokens.primaryAccent else tokens.divider),
-                        modifier = Modifier.clickable {
-                            activeMode = mode
-                            if (mode == NewChatSheetMode.FIND_CONTACTS && !hasContactsPermission) {
-                                contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clickable {
+                                activeMode = mode
+                                if (mode == NewChatSheetMode.FIND_CONTACTS && !hasContactsPermission) {
+                                    contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
+                                }
                             }
-                        }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -381,9 +449,19 @@ fun NewConversationBottomSheet(
                         onValueChange = { searchQuery = it },
                         placeholder = { Text("Filter phonebook contacts...", fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear filter", tint = tokens.secondaryText)
+                                }
+                            }
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = tokens.primaryAccent,
+                            unfocusedBorderColor = tokens.divider
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -398,22 +476,30 @@ fun NewConversationBottomSheet(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = tokens.primaryAccent, strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("Reading device contacts...", fontSize = 13.sp, color = tokens.secondaryText)
+                            Text("Matching discoverable contacts...", fontSize = 13.sp, color = tokens.secondaryText)
                         }
                     } else {
-                        val filteredDevice = remember(deviceContacts, searchQuery) {
-                            val q = searchQuery.trim()
-                            if (q.isBlank()) deviceContacts
-                            else deviceContacts.filter {
-                                it.name.contains(q, ignoreCase = true) || it.lookupHandle.contains(q, ignoreCase = true)
-                            }
+                        val q = searchQuery.trim()
+                        val filteredMatches = remember(discoveredBookContacts, q, savedContactIds) {
+                            discoveredBookContacts
+                                .map { it.copy(isSaved = it.id in savedContactIds) }
+                                .filter { q.isBlank() || it.name.contains(q, ignoreCase = true) || it.phoneOrHandle.contains(q, ignoreCase = true) }
                         }
-                        if (filteredDevice.isEmpty()) {
+                        if (!searchError.isNullOrBlank()) {
                             Text(
-                                text = "No matching contacts with email or phone number found.",
-                                fontSize = 13.sp,
+                                text = searchError!!,
+                                fontSize = 12.sp,
+                                color = tokens.error,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                        if (filteredMatches.isEmpty()) {
+                            Text(
+                                text = "No discoverable ZeroTrace users matched from your contacts. Only users who enable Contact-based discovery and allow you to find them appear here.",
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
                                 color = tokens.secondaryText,
-                                modifier = Modifier.padding(vertical = 24.dp)
+                                modifier = Modifier.padding(vertical = 20.dp)
                             )
                         } else {
                             LazyColumn(
@@ -422,50 +508,33 @@ fun NewConversationBottomSheet(
                                     .heightIn(min = 180.dp, max = 320.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(filteredDevice, key = { it.id }) { dc ->
-                                    GlassCard(shape = ZeroTraceRadius.cardShape) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            AvatarView(name = dc.name, seed = dc.id, size = 38.dp, showOnlineBadge = false)
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = dc.name,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 14.sp,
-                                                    color = tokens.primaryText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = dc.lookupHandle,
-                                                    fontSize = 11.5.sp,
-                                                    color = tokens.secondaryText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                items(filteredMatches, key = { it.id }) { contact ->
+                                    SheetContactRow(
+                                        contact = contact,
+                                        isSaved = contact.id in savedContactIds,
+                                        photoPath = contactAvatarPhotos[contact.id],
+                                        onSave = {
+                                            scope.launch {
+                                                val ok = runCatching {
+                                                    onVerifyDiscoverable(contact.id, DiscoverySearchChannel.CONTACT_DISCOVERY)
+                                                }.getOrDefault(false)
+                                                if (ok) {
+                                                    onSaveContact(contact)
+                                                } else {
+                                                    discoveredBookContacts = discoveredBookContacts.filterNot { it.id == contact.id }
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        "This user is no longer discoverable",
+                                                        android.widget.Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
                                             }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    activeMode = if (dc.lookupHandle.contains("@")) {
-                                                        NewChatSheetMode.SEARCH_EMAIL
-                                                    } else {
-                                                        NewChatSheetMode.FIND_PEOPLE
-                                                    }
-                                                    searchQuery = dc.lookupHandle
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.height(32.dp)
-                                            ) {
-                                                Text("Find", fontSize = 12.sp, color = tokens.primaryAccent)
-                                            }
-                                        }
-                                    }
+                                        },
+                                        onChat = { onSelectContact(contact) },
+                                        onAudioCall = { onStartAudioCall(contact) },
+                                        onVideoCall = { onStartVideoCall(contact) },
+                                        onDelete = { contactPendingDelete = contact }
+                                    )
                                 }
                             }
                         }
@@ -485,10 +554,25 @@ fun NewConversationBottomSheet(
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent) },
                     trailingIcon = {
                         if (isSearching) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.primaryAccent)
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 6.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.primaryAccent)
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = {
+                                        searchQuery = ""
+                                        remoteResults = emptyList()
+                                        hasSearched = false
+                                    }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = tokens.secondaryText)
+                                    }
+                                }
+                            }
                         } else if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                            IconButton(onClick = {
+                                searchQuery = ""
+                                remoteResults = emptyList()
+                                hasSearched = false
+                            }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = tokens.secondaryText)
                             }
                         }
                     },
@@ -503,7 +587,16 @@ fun NewConversationBottomSheet(
                             if (isEligibleRemoteQuery(trimmed, activeMode)) {
                                 scope.launch {
                                     isSearching = true
-                                    remoteResults = onSearchRemoteUsers(trimmed)
+                                    searchError = null
+                                    val ch = resolveChannel(activeMode, trimmed)
+                                    runCatching {
+                                        onSearchRemoteUsers(trimmed, ch)
+                                    }.onSuccess { found ->
+                                        remoteResults = found.filter { it.id !in blockedContactIds }
+                                    }.onFailure { err ->
+                                        remoteResults = emptyList()
+                                        searchError = err.localizedMessage ?: "Discovery search failed."
+                                    }
                                     isSearching = false
                                     hasSearched = true
                                 }
@@ -511,9 +604,21 @@ fun NewConversationBottomSheet(
                         }
                     ),
                     shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = tokens.primaryAccent,
+                        unfocusedBorderColor = tokens.divider
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (!searchError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = searchError!!,
+                        fontSize = 12.sp,
+                        color = tokens.error
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -530,7 +635,7 @@ fun NewConversationBottomSheet(
                             text = when {
                                 trimmed.isBlank() -> "No saved contacts yet. Search by username, email, or phone to add someone."
                                 !isEligibleRemoteQuery(trimmed, activeMode) -> "Keep typing a complete Email ID, Username (3+ chars), or Mobile No. (7+ digits)."
-                                hasSearched -> "No ZeroTrace user found matching \"$trimmed\""
+                                hasSearched -> "No discoverable ZeroTrace user found matching \"$trimmed\""
                                 else -> "Searching ZeroTrace directory..."
                             },
                             fontSize = 13.sp,
@@ -548,7 +653,25 @@ fun NewConversationBottomSheet(
                             SheetContactRow(
                                 contact = contact,
                                 isSaved = contact.id in savedContactIds,
-                                onSave = { onSaveContact(contact) },
+                                photoPath = contactAvatarPhotos[contact.id],
+                                onSave = {
+                                    scope.launch {
+                                        val ch = resolveChannel(activeMode, searchQuery)
+                                        val ok = runCatching {
+                                            onVerifyDiscoverable(contact.id, ch)
+                                        }.getOrDefault(false)
+                                        if (ok) {
+                                            onSaveContact(contact)
+                                        } else {
+                                            remoteResults = remoteResults.filterNot { it.id == contact.id }
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "This user is no longer discoverable",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
                                 onChat = { onSelectContact(contact) },
                                 onAudioCall = { onStartAudioCall(contact) },
                                 onVideoCall = { onStartVideoCall(contact) },
@@ -592,6 +715,7 @@ fun NewConversationBottomSheet(
 private fun SheetContactRow(
     contact: Contact,
     isSaved: Boolean,
+    photoPath: String? = null,
     onSave: () -> Unit,
     onChat: () -> Unit,
     onAudioCall: () -> Unit,
@@ -599,10 +723,17 @@ private fun SheetContactRow(
     onDelete: () -> Unit
 ) {
     val tokens = LocalZeroTraceTokens.current
-    val handleLine = listOfNotNull(
-        contact.email.takeIf { it.isNotBlank() },
-        contact.phoneNumber.takeIf { it.isNotBlank() }
-    ).distinct().joinToString(" • ").ifBlank { contact.phoneOrHandle }
+    val handleLine = if (isSaved) {
+        listOfNotNull(
+            contact.email.takeIf { it.isNotBlank() },
+            contact.phoneNumber.takeIf { it.isNotBlank() }
+        ).distinct().joinToString(" • ").ifBlank { contact.phoneOrHandle }
+    } else {
+        listOfNotNull(
+            contact.phoneOrHandle.takeIf { it.isNotBlank() },
+            contact.statusMessage.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
+    }
 
     GlassCard(
         shape = ZeroTraceRadius.cardShape,
@@ -620,7 +751,8 @@ private fun SheetContactRow(
                 name = contact.name,
                 seed = contact.avatarSeed.ifBlank { contact.id },
                 size = 42.dp,
-                isOnline = contact.isOnline
+                isOnline = contact.isOnline,
+                photoPath = photoPath
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -712,7 +844,7 @@ private suspend fun readDeviceContacts(context: Context): List<DeviceAddressCont
                 if (email.contains("@")) {
                     val key = "e_${cursor.getString(idIdx)}_$email"
                     val name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: email
-                    result[key] = DeviceAddressContact(key, name, email)
+                    result[key] = DeviceAddressContact(key, name, email, "EMAIL")
                 }
             }
         }
@@ -739,7 +871,7 @@ private suspend fun readDeviceContacts(context: Context): List<DeviceAddressCont
                 if (digits.length >= 7) {
                     val key = "p_${cursor.getString(idIdx)}_${digits.takeLast(10)}"
                     val name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: phone
-                    result[key] = DeviceAddressContact(key, name, phone)
+                    result[key] = DeviceAddressContact(key, name, phone, "PHONE")
                 }
             }
         }

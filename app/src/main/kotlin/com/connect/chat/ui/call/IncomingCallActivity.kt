@@ -205,11 +205,18 @@ class IncomingCallActivity : ComponentActivity() {
                                             .clip(CircleShape)
                                             .background(tokens.primaryAccent.copy(alpha = 0.18f))
                                     )
+                                    val avatarPhotos = if (ConnectApp.isInitialized) {
+                                        val map by ConnectApp.instance.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
+                                        map
+                                    } else {
+                                        emptyMap()
+                                    }
                                     AvatarView(
                                         name = callerName,
                                         seed = callerId,
                                         size = 96.dp,
-                                        isOnline = true
+                                        isOnline = true,
+                                        photoPath = avatarPhotos[callerId]
                                     )
                                 }
 
