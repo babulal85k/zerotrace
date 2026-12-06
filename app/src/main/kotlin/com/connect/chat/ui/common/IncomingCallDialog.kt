@@ -34,7 +34,7 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.emeraldGlow
+import com.connect.chat.ui.theme.blueGlow
 
 @Composable
 fun IncomingCallDialog(
@@ -67,7 +67,7 @@ fun IncomingCallDialog(
                     seed = callEvent.callerId,
                     size = 76.dp,
                     isOnline = true,
-                    modifier = Modifier.emeraldGlow(tokens.primaryAccent, alpha = 0.28f)
+                    modifier = Modifier.blueGlow(tokens.primaryAccent, alpha = 0.28f)
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -139,18 +139,18 @@ fun IncomingCallDialog(
                             onClick = onAccept,
                             modifier = Modifier
                                 .size(58.dp)
-                                .emeraldGlow(tokens.primaryAccent, alpha = 0.3f)
+                                .blueGlow(tokens.success, alpha = 0.3f)
                                 .clip(CircleShape)
-                                .background(tokens.primaryAccent)
+                                .background(tokens.success)
                         ) {
                             Icon(
                                 imageVector = if (callEvent.callType == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
                                 contentDescription = "Accept call",
-                                tint = Color(0xFF02281F)
+                                tint = Color(0xFF041426)
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text(text = "Accept", style = MaterialTheme.typography.labelMedium, color = tokens.primaryAccent)
+                        Text(text = "Accept", style = MaterialTheme.typography.labelMedium, color = tokens.success)
                     }
                 }
             }

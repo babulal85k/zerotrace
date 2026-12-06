@@ -67,6 +67,11 @@ data class AdminActivityEvent(
     val timestamp: Long
 )
 
+data class ContactPresence(
+    val isOnline: Boolean,
+    val lastSeen: Long = 0L
+)
+
 /**
  * FirebaseRelayManager handles real-time transit message delivery, user discovery,
  * presence, and WebRTC call signaling.
@@ -108,6 +113,11 @@ class FirebaseRelayManager(
 
     private val _adminDashboardError = MutableStateFlow<String?>(null)
     val adminDashboardError = _adminDashboardError.asStateFlow()
+
+    private val _contactPresence = MutableStateFlow<Map<String, ContactPresence>>(emptyMap())
+    val contactPresence = _contactPresence.asStateFlow()
+
+    private val contactPresenceListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
 
     @Volatile
     private var isCurrentUserSuperAdmin = false
@@ -315,6 +325,61 @@ class FirebaseRelayManager(
         _adminUsers.value = emptyList()
         _adminActivity.value = emptyList()
         _adminDashboardError.value = null
+        detachContactPresenceListeners()
+    }
+
+    private fun detachContactPresenceListeners() {
+        contactPresenceListeners.values.forEach { (ref, listener) ->
+            runCatching { ref.removeEventListener(listener) }
+        }
+        contactPresenceListeners.clear()
+        _contactPresence.value = emptyMap()
+    }
+
+    fun observeContactsPresence(contacts: List<Contact>) {
+        if (currentUserId.isBlank() || isCurrentUserSuperAdmin) return
+        scope.launch {
+            if (!ensureDatabaseInitialized()) return@launch
+            val pRef = presenceRef ?: return@launch
+            val targetIds = contacts
+                .asSequence()
+                .filter { it.isSaved && !it.isBlocked && it.id != currentUserId && !isDemoContact(it.id) }
+                .map { it.id }
+                .toSet()
+
+            // Remove stale listeners
+            val toRemove = contactPresenceListeners.keys.filter { it !in targetIds }
+            toRemove.forEach { cid ->
+                contactPresenceListeners.remove(cid)?.let { (ref, listener) ->
+                    runCatching { ref.removeEventListener(listener) }
+                }
+                _contactPresence.value -= cid
+            }
+
+            // Add missing listeners
+            targetIds.forEach { cid ->
+                if (!contactPresenceListeners.containsKey(cid)) {
+                    val ref = pRef.child(cid)
+                    val listener = object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            if (!snapshot.exists()) {
+                                _contactPresence.value -= cid
+                                return
+                            }
+                            val online = snapshot.child("online").getValue(Boolean::class.java) ?: false
+                            val lastSeen = snapshot.child("lastSeen").getValue(Long::class.java) ?: 0L
+                            _contactPresence.value += (cid to ContactPresence(isOnline = online, lastSeen = lastSeen))
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            Log.w(TAG, "Presence listener cancelled for $cid: ${error.message}")
+                        }
+                    }
+                    contactPresenceListeners[cid] = ref to listener
+                    ref.addValueEventListener(listener)
+                }
+            }
+        }
     }
 
     private fun startSuperAdminObservers() {

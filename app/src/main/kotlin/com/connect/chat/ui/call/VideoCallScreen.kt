@@ -62,8 +62,7 @@ import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.theme.ConnectDarkBackground
-import com.connect.chat.ui.theme.ConnectMissedRed
-import com.connect.chat.ui.theme.ConnectTeal
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -77,6 +76,7 @@ fun VideoCallScreen(
     onCallEnded: () -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = LocalZeroTraceTokens.current
     val app = ConnectApp.instance
     val callManager = app.callManager
     val callSession by callManager.currentCall.collectAsStateWithLifecycle()
@@ -151,8 +151,8 @@ fun VideoCallScreen(
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF1A3038),
-                                    Color(0xFF0B141A)
+                                    Color(0xFF102B46),
+                                    Color(0xFF061426)
                                 )
                             )
                         )
@@ -167,7 +167,7 @@ fun VideoCallScreen(
                             modifier = Modifier
                                 .size((140 * pulseScale).dp)
                                 .clip(CircleShape)
-                                .background(ConnectTeal.copy(alpha = 0.15f))
+                                .background(tokens.primaryAccent.copy(alpha = 0.16f))
                         )
                         AvatarView(
                             name = contactName,
@@ -205,7 +205,7 @@ fun VideoCallScreen(
                     Text(
                         text = statusText,
                         fontSize = 16.sp,
-                        color = if (session?.callState == CallState.CONNECTED) ConnectTeal else Color.LightGray
+                        color = if (session?.callState == CallState.CONNECTED) tokens.secondaryAccent else Color.LightGray
                     )
                 }
             }
@@ -217,9 +217,9 @@ fun VideoCallScreen(
                 .align(Alignment.TopEnd)
                 .padding(top = 56.dp, end = 20.dp)
                 .size(width = 110.dp, height = 150.dp)
-                .border(2.dp, ConnectTeal.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
+                .border(2.dp, tokens.secondaryAccent.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF202C33)),
+            colors = CardDefaults.cardColors(containerColor = tokens.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
         ) {
             Box(
@@ -275,7 +275,7 @@ fun VideoCallScreen(
                     Icon(
                         Icons.Default.Lock,
                         contentDescription = null,
-                        tint = ConnectTeal,
+                        tint = tokens.secondaryAccent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -290,7 +290,7 @@ fun VideoCallScreen(
             if (!hasPermissions) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
-                    color = ConnectMissedRed.copy(alpha = 0.85f),
+                    color = tokens.error.copy(alpha = 0.85f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.clickable {
                         permissionLauncher.launch(PermissionUtils.videoCallPermissions())
@@ -311,7 +311,7 @@ fun VideoCallScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 40.dp, start = 24.dp, end = 24.dp),
-            color = Color(0xFF1E2A30).copy(alpha = 0.95f),
+            color = Color(0xFF0B2038).copy(alpha = 0.95f),
             shape = RoundedCornerShape(32.dp),
             shadowElevation = 12.dp
         ) {
@@ -327,7 +327,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isMuted) Color.White else Color(0xFF2C3E47))
+                        .background(if (isMuted) Color.White else Color(0xFF183B5B))
                 ) {
                     Icon(
                         imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
@@ -343,7 +343,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isVideoEnabled) Color(0xFF2C3E47) else Color.White)
+                        .background(if (isVideoEnabled) Color(0xFF183B5B) else Color.White)
                 ) {
                     Icon(
                         imageVector = if (isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
@@ -358,7 +358,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2C3E47))
+                        .background(Color(0xFF183B5B))
                 ) {
                     Icon(
                         imageVector = Icons.Default.Cameraswitch,
@@ -374,7 +374,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isSpeakerOn) Color(0xFF2C3E47) else Color.White)
+                        .background(if (isSpeakerOn) Color(0xFF183B5B) else Color.White)
                 ) {
                     Icon(
                         imageVector = Icons.Default.VolumeUp,
@@ -389,7 +389,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(54.dp)
                         .clip(CircleShape)
-                        .background(ConnectMissedRed)
+                        .background(tokens.error)
                 ) {
                     Icon(
                         imageVector = Icons.Default.CallEnd,

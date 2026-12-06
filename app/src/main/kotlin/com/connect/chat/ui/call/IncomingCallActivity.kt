@@ -63,10 +63,9 @@ import com.connect.chat.service.ConnectNotificationManager
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.theme.ConnectAmbientBackground
-import com.connect.chat.ui.theme.ConnectMissedRed
-import com.connect.chat.ui.theme.ConnectTeal
 import com.connect.chat.ui.theme.ConnectTheme
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import kotlinx.coroutines.launch
 
 class IncomingCallActivity : ComponentActivity() {
@@ -142,6 +141,7 @@ class IncomingCallActivity : ComponentActivity() {
             }
 
             ConnectTheme(darkTheme = true) {
+                val tokens = LocalZeroTraceTokens.current
                 ConnectAmbientBackground(modifier = Modifier.fillMaxSize()) {
                     val infiniteTransition = rememberInfiniteTransition(label = "incomingRing")
                     val pulseScale by infiniteTransition.animateFloat(
@@ -163,7 +163,7 @@ class IncomingCallActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Surface(
-                            color = ConnectTeal.copy(alpha = 0.16f),
+                            color = tokens.primaryAccent.copy(alpha = 0.16f),
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Row(
@@ -173,13 +173,13 @@ class IncomingCallActivity : ComponentActivity() {
                                 Icon(
                                     imageVector = Icons.Default.Lock,
                                     contentDescription = null,
-                                    tint = ConnectTeal,
+                                    tint = tokens.secondaryAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "ZeroTrace Encrypted ${if (callType == CallType.VIDEO) "Video" else "Audio"} Call",
-                                    color = ConnectTeal,
+                                    color = tokens.secondaryAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -203,7 +203,7 @@ class IncomingCallActivity : ComponentActivity() {
                                             .size(118.dp)
                                             .scale(pulseScale)
                                             .clip(CircleShape)
-                                            .background(ConnectTeal.copy(alpha = 0.16f))
+                                            .background(tokens.primaryAccent.copy(alpha = 0.18f))
                                     )
                                     AvatarView(
                                         name = callerName,
@@ -227,7 +227,7 @@ class IncomingCallActivity : ComponentActivity() {
                                     Text(
                                         text = callerHandle,
                                         fontSize = 14.sp,
-                                        color = ConnectTeal,
+                                        color = tokens.secondaryAccent,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
@@ -238,7 +238,7 @@ class IncomingCallActivity : ComponentActivity() {
                                     Icon(
                                         imageVector = if (callType == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
                                         contentDescription = null,
-                                        tint = ConnectTeal,
+                                        tint = tokens.secondaryAccent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -271,7 +271,7 @@ class IncomingCallActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(72.dp)
                                         .clip(CircleShape)
-                                        .background(ConnectMissedRed)
+                                        .background(tokens.error)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.CallEnd,
@@ -306,12 +306,12 @@ class IncomingCallActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(72.dp)
                                         .clip(CircleShape)
-                                        .background(ConnectTeal)
+                                        .background(tokens.success)
                                 ) {
                                     Icon(
                                         imageVector = if (callType == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
                                         contentDescription = "Accept Call",
-                                        tint = Color.White,
+                                        tint = Color(0xFF041426),
                                         modifier = Modifier.size(32.dp)
                                     )
                                 }

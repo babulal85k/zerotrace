@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -86,8 +88,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,8 +100,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -118,6 +116,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -152,16 +151,14 @@ import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
 import com.connect.chat.ui.theme.ConnectAmbientBackground
-import com.connect.chat.ui.theme.ConnectCheckmarkBlue
 import com.connect.chat.ui.theme.ConnectCheckmarkGray
 import com.connect.chat.ui.theme.ConnectIncomingBubbleDark
 import com.connect.chat.ui.theme.ConnectIncomingBubbleLight
-import com.connect.chat.ui.theme.ConnectMissedRed
 import com.connect.chat.ui.theme.ConnectOutgoingBubbleDark
 import com.connect.chat.ui.theme.ConnectOutgoingBubbleLight
-import com.connect.chat.ui.theme.ConnectTeal
 import com.connect.chat.ui.theme.LocalReduceMotion
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.glassBorderBrush
 import com.connect.chat.ui.theme.glassHeaderColor
 import com.connect.chat.ui.theme.glassSurfaceColor
@@ -207,7 +204,10 @@ fun ChatDetailScreen(
     val conversations by repository.getConversationsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val hasPinSet by appLockManager.hasPinSet.collectAsStateWithLifecycle()
     val incomingDrafts by relayManager.incomingLiveDrafts.collectAsStateWithLifecycle()
+    val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
     val incomingLiveDraft = incomingDrafts[contactId]
+    val livePresence = contactPresence[contactId]
+    val isContactOnline = livePresence?.isOnline ?: false
 
     val contact = contacts.find { it.id == contactId }
     val conversation = conversations.find { it.id == conversationId }
@@ -657,7 +657,10 @@ fun ChatDetailScreen(
                         permissionMissingLabel = null
                         PermissionUtils.openAppSettings(context)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.primaryAccent,
+                        contentColor = tokens.onAccent
+                    )
                 ) {
                     Text("Open Settings")
                 }
@@ -776,7 +779,7 @@ fun ChatDetailScreen(
                         ) {
                             Text(label, fontSize = 14.sp, fontWeight = if (disappearingTimerMillis == duration) FontWeight.Bold else FontWeight.Normal)
                             if (disappearingTimerMillis == duration) {
-                                Icon(Icons.Default.Done, contentDescription = null, tint = ConnectTeal)
+                                Icon(Icons.Default.Done, contentDescription = null, tint = tokens.primaryAccent)
                             }
                         }
                     }
@@ -824,7 +827,7 @@ fun ChatDetailScreen(
                         MessageStatus.SENDING -> Triple(Icons.Default.Schedule, ConnectCheckmarkGray, "Sending...")
                         MessageStatus.SENT -> Triple(Icons.Default.Done, ConnectCheckmarkGray, "Sent")
                         MessageStatus.DELIVERED -> Triple(Icons.Default.DoneAll, ConnectCheckmarkGray, "Delivered")
-                        MessageStatus.READ -> Triple(Icons.Default.DoneAll, ConnectCheckmarkBlue, "Read")
+                        MessageStatus.READ -> Triple(Icons.Default.DoneAll, tokens.secondaryAccent, "Read")
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -841,7 +844,7 @@ fun ChatDetailScreen(
                             text = "Status: $statusLabel",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (targetMsg.status == MessageStatus.READ) ConnectCheckmarkBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (targetMsg.status == MessageStatus.READ) tokens.secondaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -874,7 +877,7 @@ fun ChatDetailScreen(
                             MessageType.AUDIO -> "Export audio to Music/ZeroTrace"
                             else -> "Save file to Downloads/ZeroTrace"
                         },
-                        tint = ConnectTeal,
+                        tint = tokens.primaryAccent,
                         onClick = {
                             selectedMessageForOptions = null
                             scope.launch {
@@ -916,7 +919,7 @@ fun ChatDetailScreen(
                         icon = Icons.Default.Download,
                         label = "Save Text (.txt)",
                         subtitle = "Save message note to Downloads/ZeroTrace",
-                        tint = ConnectTeal,
+                        tint = tokens.primaryAccent,
                         onClick = {
                             selectedMessageForOptions = null
                             scope.launch {
@@ -942,7 +945,7 @@ fun ChatDetailScreen(
                     icon = Icons.Default.DeleteOutline,
                     label = "Delete for me",
                     subtitle = "Remove this message from your device only",
-                    tint = ConnectMissedRed,
+                    tint = tokens.error,
                     onClick = {
                         selectedMessageForOptions = null
                         if (playingMessageId == targetMsg.id) {
@@ -961,7 +964,7 @@ fun ChatDetailScreen(
                         icon = Icons.Default.DeleteForever,
                         label = "Delete for everyone",
                         subtitle = "Delete from your device and remove from $contactName's device",
-                        tint = ConnectMissedRed,
+                        tint = tokens.error,
                         onClick = {
                             selectedMessageForOptions = null
                             if (playingMessageId == targetMsg.id) {
@@ -987,191 +990,259 @@ fun ChatDetailScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AvatarView(name = contactName, seed = contactId, size = 40.dp, isOnline = true)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = contactName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when {
-                                        isBlocked -> "$contactHandle • Blocked"
-                                        isContactSaved -> "$contactHandle • Online"
-                                        else -> "$contactHandle • Save ID to reply & call"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isBlocked) tokens.error else tokens.primaryAccent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBackClick) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            enabled = isContactSaved,
-                            onClick = {
-                                if (PermissionUtils.hasVideoCallPermissions(context)) {
-                                    callManager.startCall(contactId, contactName, contactId, CallType.VIDEO)
-                                    onStartVideoCall()
-                                } else {
-                                    videoCallPermLauncher.launch(PermissionUtils.videoCallPermissions())
-                                }
-                            }
+                Surface(
+                    color = if (isDark) tokens.secondaryBg.copy(alpha = 0.96f) else tokens.surface.copy(alpha = 0.96f),
+                    border = BorderStroke(0.6.dp, tokens.divider.copy(alpha = 0.7f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = tokens.surface.copy(alpha = 0.9f),
+                            border = BorderStroke(0.7.dp, tokens.divider),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onBackClick)
                         ) {
-                            Icon(
-                                Icons.Default.Videocam,
-                                contentDescription = "Video Call",
-                                tint = if (isContactSaved) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = tokens.primaryText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        AvatarView(
+                            name = contactName,
+                            seed = contactId,
+                            size = 42.dp,
+                            isOnline = isContactOnline && !isBlocked,
+                            accentRing = isContactOnline && !isBlocked
+                        )
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = contactName,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    isBlocked -> "$contactHandle • Blocked"
+                                    !isContactSaved -> "$contactHandle • Save ID to reply & call"
+                                    isContactOnline -> "$contactHandle • Online"
+                                    livePresence != null && livePresence.lastSeen > 0L -> "$contactHandle • Last seen recently"
+                                    else -> contactHandle
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = when {
+                                    isBlocked -> tokens.error
+                                    isContactOnline -> tokens.primaryAccent
+                                    else -> tokens.secondaryText
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(
-                            enabled = isContactSaved,
-                            onClick = {
-                                if (PermissionUtils.hasMicPermission(context)) {
-                                    callManager.startCall(contactId, contactName, contactId, CallType.AUDIO)
-                                    onStartAudioCall()
-                                } else {
-                                    audioCallPermLauncher.launch(PermissionUtils.audioCallPermissions())
-                                }
-                            }
-                        ) {
-                            Icon(
-                                Icons.Default.Call,
-                                contentDescription = "Audio Call",
-                                tint = if (isContactSaved) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showMoreMenu = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "Chat Options")
-                            }
-                            DropdownMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isContactSaved) tokens.secondaryAccent.copy(alpha = 0.14f) else tokens.surface.copy(alpha = 0.5f),
+                                border = BorderStroke(0.6.dp, if (isContactSaved) tokens.secondaryAccent.copy(alpha = 0.34f) else tokens.divider),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = isContactSaved) {
+                                        if (PermissionUtils.hasVideoCallPermissions(context)) {
+                                            callManager.startCall(contactId, contactName, contactId, CallType.VIDEO)
+                                            onStartVideoCall()
+                                        } else {
+                                            videoCallPermLauncher.launch(PermissionUtils.videoCallPermissions())
+                                        }
+                                    }
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text(if (isRealtimeMode) "Live Send: ON" else "Live Send: OFF") },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Bolt,
-                                            contentDescription = null,
-                                            tint = if (isRealtimeMode) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        toggleRealtimeMode(!isRealtimeMode)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (disappearingTimerMillis > 0) "Disappearing: ON" else "Disappearing: OFF") },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Schedule,
-                                            contentDescription = null,
-                                            tint = if (disappearingTimerMillis > 0) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showDisappearingTimerDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isPinned) "Unpin Chat" else "Pin Chat") },
-                                    leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        scope.launch { repository.setConversationPinned(conversationId, !isPinned) }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isArchived) "Unarchive Chat" else "Archive Chat") },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        scope.launch {
-                                            repository.setConversationArchived(conversationId, !isArchived)
-                                            if (!isArchived) onBackClick()
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Videocam,
+                                        contentDescription = "Video Call",
+                                        tint = if (isContactSaved) tokens.secondaryAccent else tokens.secondaryText.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isContactSaved) tokens.primaryAccent.copy(alpha = 0.14f) else tokens.surface.copy(alpha = 0.5f),
+                                border = BorderStroke(0.6.dp, if (isContactSaved) tokens.primaryAccent.copy(alpha = 0.35f) else tokens.divider),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = isContactSaved) {
+                                        if (PermissionUtils.hasMicPermission(context)) {
+                                            callManager.startCall(contactId, contactName, contactId, CallType.AUDIO)
+                                            onStartAudioCall()
+                                        } else {
+                                            audioCallPermLauncher.launch(PermissionUtils.audioCallPermissions())
                                         }
                                     }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isLocked) "Unlock Chat" else "Lock Chat") },
-                                    leadingIcon = {
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Call,
+                                        contentDescription = "Audio Call",
+                                        tint = if (isContactSaved) tokens.primaryAccent else tokens.secondaryText.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tokens.surface.copy(alpha = 0.9f),
+                                    border = BorderStroke(0.6.dp, tokens.divider),
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showMoreMenu = true }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                                            contentDescription = null
+                                            Icons.Default.MoreVert,
+                                            contentDescription = "Chat Options",
+                                            tint = tokens.primaryText,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showLockPinDialog = true
                                     }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isBlocked) "Unblock Contact" else "Block Contact", color = if (isBlocked) tokens.primaryAccent else tokens.warning) },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Block, contentDescription = null, tint = if (isBlocked) tokens.primaryAccent else tokens.warning)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        scope.launch {
-                                            val next = !isBlocked
-                                            repository.setContactBlocked(contactId, next)
-                                            Toast.makeText(
-                                                context,
-                                                if (next) "$contactName blocked" else "$contactName unblocked",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                }
+                                DropdownMenu(
+                                    expanded = showMoreMenu,
+                                    onDismissRequest = { showMoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isRealtimeMode) "Live Send: ON" else "Live Send: OFF") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Bolt,
+                                                contentDescription = null,
+                                                tint = if (isRealtimeMode) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            toggleRealtimeMode(!isRealtimeMode)
                                         }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Delete Chat", color = MaterialTheme.colorScheme.error) },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showDeleteChatConfirm = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Delete Contact ID", color = MaterialTheme.colorScheme.error) },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.PersonRemove, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showDeleteContactConfirm = true
-                                    }
-                                )
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (disappearingTimerMillis > 0) "Disappearing: ON" else "Disappearing: OFF") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Schedule,
+                                                contentDescription = null,
+                                                tint = if (disappearingTimerMillis > 0) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showDisappearingTimerDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isPinned) "Unpin Chat" else "Pin Chat") },
+                                        leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            scope.launch { repository.setConversationPinned(conversationId, !isPinned) }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isArchived) "Unarchive Chat" else "Archive Chat") },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            scope.launch {
+                                                repository.setConversationArchived(conversationId, !isArchived)
+                                                if (!isArchived) onBackClick()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isLocked) "Unlock Chat" else "Lock Chat") },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showLockPinDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isBlocked) "Unblock Contact" else "Block Contact", color = if (isBlocked) tokens.primaryAccent else tokens.warning) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Block, contentDescription = null, tint = if (isBlocked) tokens.primaryAccent else tokens.warning)
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            scope.launch {
+                                                val next = !isBlocked
+                                                repository.setContactBlocked(contactId, next)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (next) "$contactName blocked" else "$contactName unblocked",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete Chat", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showDeleteChatConfirm = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete Contact ID", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.PersonRemove, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showDeleteContactConfirm = true
+                                        }
+                                    )
+                                }
                             }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = glassHeaderColor(isDark)
-                    )
-                )
+                    }
+                }
             }
         ) { paddingValues ->
             Column(
@@ -1180,156 +1251,165 @@ fun ChatDetailScreen(
                     .padding(paddingValues)
                     .imePadding()
             ) {
-                // Top Status Strip: Device-Only + Live Send + Disappearing Timer + Content Filter Tabs
+                // Top Status Strip: Device-Only + Live Send + Disappearing Timer + Custom Filter Tabs
                 Surface(
-                    color = glassSurfaceColor(isDark).copy(alpha = 0.78f),
-                    border = BorderStroke(0.5.dp, glassBorderBrush(isDark)),
+                    color = tokens.secondaryBg.copy(alpha = 0.85f),
+                    border = BorderStroke(0.5.dp, tokens.divider.copy(alpha = 0.7f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp, bottom = 6.dp)
-                    ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp)
+                            .padding(top = 7.dp, bottom = 7.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = tokens.warning,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = "Device-only",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = if (isRealtimeMode) tokens.primaryAccent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = if (isRealtimeMode) BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.65f)) else null,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { toggleRealtimeMode(!isRealtimeMode) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Bolt,
-                                contentDescription = "Toggle Real-time Live Send",
-                                tint = if (isRealtimeMode) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isRealtimeMode) "Live Send: ON" else "Live Send: OFF",
-                                fontSize = 11.sp,
-                                fontWeight = if (isRealtimeMode) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isRealtimeMode) tokens.primaryAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    if (disappearingTimerMillis > 0L) {
-                        val timerLabel = when (disappearingTimerMillis) {
-                            10_000L -> "10s"
-                            60_000L -> "1m"
-                            3_600_000L -> "1h"
-                            86_400_000L -> "24h"
-                            else -> "${disappearingTimerMillis / 1000L}s"
-                        }
-                        Surface(
-                            color = tokens.primaryAccent.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.65f)),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showDisappearingTimerDialog = true }
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                color = tokens.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.6.dp, tokens.divider)
                             ) {
-                                Icon(
-                                    Icons.Default.Schedule,
-                                    contentDescription = "Disappearing messages timer",
-                                    tint = tokens.primaryAccent,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Disappears: $timerLabel",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = tokens.primaryAccent
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = tokens.warning,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Device-only",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tokens.secondaryText
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = if (isRealtimeMode) tokens.primaryAccent.copy(alpha = 0.16f) else tokens.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    if (isRealtimeMode) 1.dp else 0.6.dp,
+                                    if (isRealtimeMode) tokens.primaryAccent.copy(alpha = 0.65f) else tokens.divider
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { toggleRealtimeMode(!isRealtimeMode) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Bolt,
+                                        contentDescription = "Toggle Real-time Live Send",
+                                        tint = if (isRealtimeMode) tokens.primaryAccent else tokens.secondaryText,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isRealtimeMode) "Live Send: ON" else "Live Send: OFF",
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isRealtimeMode) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isRealtimeMode) tokens.primaryAccent else tokens.secondaryText
+                                    )
+                                }
+                            }
+
+                            if (disappearingTimerMillis > 0L) {
+                                val timerLabel = when (disappearingTimerMillis) {
+                                    10_000L -> "10s"
+                                    60_000L -> "1m"
+                                    3_600_000L -> "1h"
+                                    86_400_000L -> "24h"
+                                    else -> "${disappearingTimerMillis / 1000L}s"
+                                }
+                                Surface(
+                                    color = tokens.primaryAccent.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showDisappearingTimerDialog = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = "Disappearing messages timer",
+                                            tint = tokens.primaryAccent,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Disappears: $timerLabel",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.primaryAccent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(7.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ChatContentFilter.entries.forEach { filter ->
+                                val count = when (filter) {
+                                    ChatContentFilter.ALL -> messages.size
+                                    ChatContentFilter.MEDIA -> mediaCount
+                                    ChatContentFilter.VOICE -> voiceCount
+                                    ChatContentFilter.FILES -> fileCount
+                                }
+                                val label = if (filter == ChatContentFilter.ALL || count == 0) {
+                                    filter.label
+                                } else {
+                                    "${filter.label} ($count)"
+                                }
+                                val selected = activeFilter == filter
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (selected) tokens.primaryAccent.copy(alpha = 0.18f) else tokens.surface.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        0.7.dp,
+                                        if (selected) tokens.primaryAccent.copy(alpha = 0.65f) else tokens.divider.copy(alpha = 0.7f)
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .clickable { activeFilter = filter }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) tokens.primaryAccent else tokens.secondaryText,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ChatContentFilter.entries.forEach { filter ->
-                        val count = when (filter) {
-                            ChatContentFilter.ALL -> messages.size
-                            ChatContentFilter.MEDIA -> mediaCount
-                            ChatContentFilter.VOICE -> voiceCount
-                            ChatContentFilter.FILES -> fileCount
-                        }
-                        val label = if (filter == ChatContentFilter.ALL || count == 0) {
-                            filter.label
-                        } else {
-                            "${filter.label} ($count)"
-                        }
-                        FilterChip(
-                            selected = activeFilter == filter,
-                            onClick = { activeFilter = filter },
-                            label = {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (activeFilter == filter) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ConnectTeal.copy(alpha = 0.2f),
-                                selectedLabelColor = ConnectTeal
-                            ),
-                            modifier = Modifier.height(30.dp)
-                        )
-                    }
-                }
-            }
-            }
 
             // Message List
             if (filteredMessages.isEmpty() && !hasIncomingLive && !hasOutgoingLive) {
@@ -1351,7 +1431,7 @@ fun ChatDetailScreen(
                                 ChatContentFilter.ALL -> Icons.Default.Lock
                             },
                             contentDescription = null,
-                            tint = ConnectTeal.copy(alpha = 0.65f),
+                            tint = tokens.primaryAccent.copy(alpha = 0.65f),
                             modifier = Modifier.size(44.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1474,7 +1554,7 @@ fun ChatDetailScreen(
             AnimatedVisibility(visible = isOptimizingMedia) {
                 Surface(
                     color = glassSurfaceColor(isDark, elevated = true),
-                    border = BorderStroke(0.5.dp, ConnectTeal.copy(alpha = 0.45f)),
+                    border = BorderStroke(0.5.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1486,7 +1566,7 @@ fun ChatDetailScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = ConnectTeal
+                            color = tokens.primaryAccent
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -1517,19 +1597,19 @@ fun ChatDetailScreen(
                             AttachmentActionItem(
                                 icon = Icons.Default.PhotoCamera,
                                 label = "Take Photo",
-                                color = Color(0xFF00BFA5),
+                                color = tokens.secondaryAccent,
                                 onClick = { launchCameraCapture(isVideo = false) }
                             )
                             AttachmentActionItem(
                                 icon = Icons.Default.Videocam,
                                 label = "Record Video",
-                                color = Color(0xFFE64A19),
+                                color = tokens.tertiaryAccent,
                                 onClick = { launchCameraCapture(isVideo = true) }
                             )
                             AttachmentActionItem(
                                 icon = Icons.Default.Image,
                                 label = "Photo",
-                                color = Color(0xFF9C27B0),
+                                color = tokens.primaryAccent,
                                 onClick = { launchPhotoPicker() }
                             )
                         }
@@ -1540,13 +1620,13 @@ fun ChatDetailScreen(
                             AttachmentActionItem(
                                 icon = Icons.Default.VideoLibrary,
                                 label = "Video",
-                                color = Color(0xFFFF5722),
+                                color = tokens.tertiaryAccent,
                                 onClick = { launchVideoPicker() }
                             )
                             AttachmentActionItem(
                                 icon = Icons.Default.Description,
                                 label = "File / Docs",
-                                color = Color(0xFF2196F3),
+                                color = tokens.primaryAccent,
                                 onClick = {
                                     showAttachmentMenu = false
                                     pickDocumentLauncher.launch(arrayOf("*/*"))
@@ -1555,7 +1635,7 @@ fun ChatDetailScreen(
                             AttachmentActionItem(
                                 icon = Icons.Default.AudioFile,
                                 label = "Audio",
-                                color = Color(0xFFE91E63),
+                                color = tokens.success,
                                 onClick = {
                                     showAttachmentMenu = false
                                     pickAudioLauncher.launch(arrayOf("audio/*"))
@@ -1600,16 +1680,18 @@ fun ChatDetailScreen(
                                 }
                             },
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.primaryAccent,
+                                contentColor = tokens.onAccent
+                            )
                         ) {
                             Icon(
                                 Icons.Default.BookmarkAdd,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = Color.White
+                                modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save ID", color = Color.White)
+                            Text("Save ID", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1628,7 +1710,7 @@ fun ChatDetailScreen(
                         Icon(
                             Icons.Default.FiberManualRecord,
                             contentDescription = "Recording",
-                            tint = Color(0xFFE53935),
+                            tint = tokens.error,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1664,12 +1746,12 @@ fun ChatDetailScreen(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
-                                .background(ConnectTeal)
+                                .background(tokens.primaryAccent)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Send Voice Note",
-                                tint = Color.White,
+                                tint = tokens.onAccent,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1677,9 +1759,14 @@ fun ChatDetailScreen(
                 }
             } else {
                 Surface(
-                    color = glassHeaderColor(isDark),
-                    border = BorderStroke(0.5.dp, glassBorderBrush(isDark)),
-                    shadowElevation = 0.dp
+                    shape = RoundedCornerShape(26.dp),
+                    color = if (isDark) tokens.secondaryBg.copy(alpha = 0.94f) else tokens.surface.copy(alpha = 0.96f),
+                    border = BorderStroke(0.9.dp, tokens.divider),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1687,24 +1774,42 @@ fun ChatDetailScreen(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { showAttachmentMenu = !showAttachmentMenu }) {
-                            Icon(
-                                if (showAttachmentMenu) Icons.Default.Close else Icons.Default.Add,
-                                contentDescription = "Attachments",
-                                tint = if (showAttachmentMenu) ConnectTeal else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (showAttachmentMenu) tokens.primaryAccent.copy(alpha = 0.16f) else tokens.surface,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showAttachmentMenu = !showAttachmentMenu }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    if (showAttachmentMenu) Icons.Default.Close else Icons.Default.Add,
+                                    contentDescription = "Attachments",
+                                    tint = if (showAttachmentMenu) tokens.primaryAccent else tokens.secondaryText,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         if (inputText.isBlank()) {
-                            Box {
-                                IconButton(
-                                    onClick = { showQuickCameraMenu = true }
+                            Box(modifier = Modifier.padding(start = 6.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = tokens.surface,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { showQuickCameraMenu = true }
                                 ) {
-                                    Icon(
-                                        Icons.Default.PhotoCamera,
-                                        contentDescription = "Camera Capture",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.PhotoCamera,
+                                            contentDescription = "Camera Capture",
+                                            tint = tokens.secondaryText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                                 DropdownMenu(
                                     expanded = showQuickCameraMenu,
@@ -1716,7 +1821,7 @@ fun ChatDetailScreen(
                                             Icon(
                                                 Icons.Default.PhotoCamera,
                                                 contentDescription = null,
-                                                tint = ConnectTeal
+                                                tint = tokens.primaryAccent
                                             )
                                         },
                                         onClick = { launchCameraCapture(isVideo = false) }
@@ -1727,7 +1832,7 @@ fun ChatDetailScreen(
                                             Icon(
                                                 Icons.Default.Videocam,
                                                 contentDescription = null,
-                                                tint = Color(0xFFE64A19)
+                                                tint = tokens.secondaryAccent
                                             )
                                         },
                                         onClick = { launchCameraCapture(isVideo = true) }
@@ -1741,14 +1846,15 @@ fun ChatDetailScreen(
                             onValueChange = { inputText = it },
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 6.dp),
                             placeholder = {
                                 Text(
                                     text = if (isRealtimeMode) "Type to send live in real time..." else "Message, media, or file...",
-                                    fontSize = 15.sp
+                                    fontSize = 14.5.sp,
+                                    color = tokens.secondaryText
                                 )
                             },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(20.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = {
@@ -1758,36 +1864,37 @@ fun ChatDetailScreen(
                                 }
                             ),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = ConnectTeal,
+                                focusedBorderColor = tokens.primaryAccent.copy(alpha = 0.55f),
                                 unfocusedBorderColor = Color.Transparent,
-                                focusedContainerColor = glassSurfaceColor(isDark),
-                                unfocusedContainerColor = glassSurfaceColor(isDark)
+                                focusedContainerColor = tokens.surface.copy(alpha = 0.65f),
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedTextColor = tokens.primaryText,
+                                unfocusedTextColor = tokens.primaryText
                             ),
                             maxLines = 4
                         )
 
-                        Spacer(modifier = Modifier.width(4.dp))
-
                         val hasText = inputText.isNotBlank()
-                        IconButton(
-                            onClick = {
-                                if (hasText) {
-                                    commitTextMessage(inputText)
-                                } else {
-                                    showAttachmentMenu = false
-                                    if (PermissionUtils.hasMicPermission(context)) {
-                                        if (!voiceRecorder.startRecording()) {
-                                            Toast.makeText(context, "Unable to start microphone recording.", Toast.LENGTH_SHORT).show()
-                                        }
-                                    } else {
-                                        micNotePermLauncher.launch(PermissionUtils.audioCallPermissions())
-                                    }
-                                }
-                            },
+                        Box(
                             modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(ConnectTeal)
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(tokens.accentGradient)
+                                .clickable {
+                                    if (hasText) {
+                                        commitTextMessage(inputText)
+                                    } else {
+                                        showAttachmentMenu = false
+                                        if (PermissionUtils.hasMicPermission(context)) {
+                                            if (!voiceRecorder.startRecording()) {
+                                                Toast.makeText(context, "Unable to start microphone recording.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } else {
+                                            micNotePermLauncher.launch(PermissionUtils.audioCallPermissions())
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = when {
@@ -1800,7 +1907,7 @@ fun ChatDetailScreen(
                                     hasText -> "Send"
                                     else -> "Record Voice Note"
                                 },
-                                tint = Color.White,
+                                tint = tokens.onAccent,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -1871,14 +1978,22 @@ fun MessageBubbleItem(
     onShowOptions: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tokens = LocalZeroTraceTokens.current
     val isDark = isConnectDarkTheme()
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     val formattedTime = timeFormatter.format(Date(message.timestamp))
 
     val bubbleShape = if (isOutgoing) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+        RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
     } else {
-        RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    }
+    val bubbleBrush = if (isOutgoing && isDark) {
+        Brush.linearGradient(listOf(Color(0xFF0A3973), Color(0xFF0E4D99)))
+    } else if (isOutgoing) {
+        Brush.linearGradient(listOf(outgoingBg, outgoingBg))
+    } else {
+        Brush.linearGradient(listOf(incomingBg, incomingBg))
     }
 
     Row(
@@ -1886,20 +2001,21 @@ fun MessageBubbleItem(
         horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
     ) {
         Surface(
-            color = if (isOutgoing) outgoingBg else incomingBg,
+            color = Color.Transparent,
             shape = bubbleShape,
             border = BorderStroke(
-                width = 1.dp,
+                width = 0.85.dp,
                 color = if (isOutgoing) {
-                    ConnectTeal.copy(alpha = if (isDark) 0.28f else 0.35f)
+                    tokens.primaryAccent.copy(alpha = if (isDark) 0.34f else 0.38f)
                 } else {
-                    Color.White.copy(alpha = if (isDark) 0.14f else 0.7f)
+                    if (isDark) tokens.divider else Color.White.copy(alpha = 0.7f)
                 }
             ),
-            shadowElevation = 0.dp,
+            shadowElevation = if (isDark) 2.dp else 1.dp,
             modifier = Modifier
                 .fillMaxWidth(0.84f)
                 .clip(bubbleShape)
+                .background(bubbleBrush)
                 .combinedClickable(
                     onClick = {},
                     onLongClick = onShowOptions
@@ -1935,7 +2051,7 @@ fun MessageBubbleItem(
                                     Icon(
                                         Icons.Default.Image,
                                         contentDescription = null,
-                                        tint = ConnectTeal,
+                                        tint = tokens.primaryAccent,
                                         modifier = Modifier.size(36.dp)
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
@@ -1973,7 +2089,7 @@ fun MessageBubbleItem(
                                     .fillMaxWidth()
                                     .height(140.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF10181D))
+                                    .background(tokens.mainBg)
                                     .combinedClickable(
                                         onClick = {},
                                         onLongClick = onShowOptions
@@ -1987,7 +2103,7 @@ fun MessageBubbleItem(
                                     Icon(
                                         Icons.Default.Videocam,
                                         contentDescription = null,
-                                        tint = ConnectTeal,
+                                        tint = tokens.primaryAccent,
                                         modifier = Modifier.size(34.dp)
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -2018,7 +2134,7 @@ fun MessageBubbleItem(
                                     .fillMaxWidth()
                                     .height(190.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF10181D))
+                                    .background(tokens.mainBg)
                                     .combinedClickable(
                                         onClick = onToggleInlineVideo,
                                         onLongClick = onShowOptions
@@ -2112,12 +2228,12 @@ fun MessageBubbleItem(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(ConnectTeal)
+                                    .background(tokens.primaryAccent)
                             ) {
                                 Icon(
                                     imageVector = if (isAudioPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (isAudioPlaying) "Pause" else "Play",
-                                    tint = Color.White,
+                                    tint = tokens.onAccent,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -2139,8 +2255,8 @@ fun MessageBubbleItem(
                                                 .height(h.dp)
                                                 .clip(RoundedCornerShape(2.dp))
                                                 .background(
-                                                    if (isActiveBar) ConnectTeal
-                                                    else ConnectTeal.copy(alpha = 0.38f)
+                                                    if (isActiveBar) tokens.primaryAccent
+                                                    else tokens.primaryAccent.copy(alpha = 0.38f)
                                                 )
                                         )
                                     }
@@ -2235,7 +2351,7 @@ fun MessageBubbleItem(
                                 Icon(
                                     Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = "Open File",
-                                    tint = ConnectTeal,
+                                    tint = tokens.primaryAccent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -2277,6 +2393,7 @@ fun MessageBubbleItem(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = formattedTime,
+                        style = ZeroTraceNumericStyle,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2311,7 +2428,7 @@ fun MessageBubbleItem(
                                 Icon(
                                     Icons.Default.DoneAll,
                                     contentDescription = "Read",
-                                    tint = ConnectCheckmarkBlue,
+                                    tint = tokens.secondaryAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -2331,6 +2448,7 @@ private fun InlineExoVideoPlayer(
     onPlaybackFinished: () -> Unit,
     onOpenFullscreen: () -> Unit
 ) {
+    val tokens = LocalZeroTraceTokens.current
     val videoUri = remember(path) {
         LocalMediaManager.resolvePlayableUri(context, path)
     }
@@ -2341,14 +2459,14 @@ private fun InlineExoVideoPlayer(
                 .fillMaxWidth()
                 .height(190.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF10181D)),
+                .background(tokens.mainBg),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Video file not found locally.", color = Color.White, fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(6.dp))
                 TextButton(onClick = onPlaybackFinished) {
-                    Text("Close", color = ConnectTeal)
+                    Text("Close", color = tokens.primaryAccent)
                 }
             }
         }
@@ -2443,7 +2561,7 @@ private fun InlineExoVideoPlayer(
                             )
                         }
                     ) {
-                        Text("Open", color = ConnectTeal)
+                        Text("Open", color = tokens.secondaryAccent)
                     }
                     TextButton(onClick = onPlaybackFinished) {
                         Text("Close", color = Color.White.copy(alpha = 0.8f))
@@ -2564,7 +2682,7 @@ private fun InlineExoVideoPlayer(
                 Spacer(modifier = Modifier.height(2.dp))
                 LinearProgressIndicator(
                     progress = { progress },
-                    color = ConnectTeal,
+                    color = tokens.primaryAccent,
                     trackColor = Color.White.copy(alpha = 0.25f),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2582,6 +2700,7 @@ private fun MediaViewerDialog(
     context: Context,
     onDismiss: () -> Unit
 ) {
+    val tokens = LocalZeroTraceTokens.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2629,11 +2748,11 @@ private fun MediaViewerDialog(
                         Icon(
                             Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
-                            tint = ConnectTeal,
+                            tint = tokens.secondaryAccent,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Open", color = ConnectTeal)
+                        Text("Open", color = tokens.secondaryAccent)
                     }
                 }
 
@@ -2686,9 +2805,12 @@ private fun MediaViewerDialog(
                                                 mimeType = message.mediaMimeType
                                             )
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = tokens.primaryAccent,
+                                            contentColor = tokens.onAccent
+                                        )
                                     ) {
-                                        Text("Open in External Player", color = Color.White)
+                                        Text("Open in External Player")
                                     }
                                 }
                             } else {
@@ -2770,6 +2892,8 @@ fun LiveStreamingBubbleItem(
         RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
     }
 
+    val tokens = LocalZeroTraceTokens.current
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isOutgoing) Arrangement.End else Arrangement.Start
@@ -2777,7 +2901,7 @@ fun LiveStreamingBubbleItem(
         Surface(
             color = (if (isOutgoing) outgoingBg else incomingBg).copy(alpha = 0.85f),
             shape = bubbleShape,
-            border = BorderStroke(1.dp, ConnectTeal.copy(alpha = 0.7f)),
+            border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.7f)),
             shadowElevation = 2.dp,
             modifier = Modifier.fillMaxWidth(0.84f)
         ) {
@@ -2786,7 +2910,7 @@ fun LiveStreamingBubbleItem(
                     Icon(
                         Icons.Default.Bolt,
                         contentDescription = null,
-                        tint = ConnectTeal,
+                        tint = tokens.primaryAccent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -2794,7 +2918,7 @@ fun LiveStreamingBubbleItem(
                         text = label,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = ConnectTeal
+                        color = tokens.primaryAccent
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -2810,11 +2934,11 @@ fun LiveStreamingBubbleItem(
 }
 
 private fun fileBadgeColor(ext: String): Color = when (ext.uppercase()) {
-    "PDF" -> Color(0xFFD32F2F)
-    "DOC", "DOCX", "TXT", "RTF" -> Color(0xFF1976D2)
-    "XLS", "XLSX", "CSV" -> Color(0xFF2E7D32)
-    "PPT", "PPTX" -> Color(0xFFE65100)
-    "ZIP", "RAR", "7Z", "TAR" -> Color(0xFF6D4C41)
-    "APK" -> Color(0xFF00897B)
-    else -> Color(0xFF546E7A)
+    "PDF" -> Color(0xFFFF647C)
+    "DOC", "DOCX", "TXT", "RTF" -> Color(0xFF0878F9)
+    "XLS", "XLSX", "CSV" -> Color(0xFF35D6A0)
+    "PPT", "PPTX" -> Color(0xFF56A9FF)
+    "ZIP", "RAR", "7Z", "TAR" -> Color(0xFF19C8FF)
+    "APK" -> Color(0xFF183B5B)
+    else -> Color(0xFF294966)
 }

@@ -2,6 +2,7 @@ package com.connect.chat.ui.search
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,9 +40,6 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,8 +48,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -80,11 +78,12 @@ import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.components.SkeletonConversationList
+import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.glassHeaderColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -96,10 +95,9 @@ private enum class SearchScopeFilter(val label: String) {
     CONVERSATIONS("Chats"),
     CONTACTS("Contacts"),
     MESSAGES("Messages"),
-    DIRECTORY("Usernames & IDs")
+    DIRECTORY("Directory")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSearchScreen(
     onBackClick: () -> Unit,
@@ -118,6 +116,7 @@ fun GlobalSearchScreen(
     val conversations by repository.getConversationsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val recentSearches by chatPreferences.recentSearches.collectAsStateWithLifecycle()
     val firebaseStatus by relayManager.connectionStatus.collectAsStateWithLifecycle()
+    val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
     var selectedScope by remember { mutableStateOf(SearchScopeFilter.ALL) }
@@ -221,59 +220,91 @@ fun GlobalSearchScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = onBackClick) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = tokens.primaryText
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), Color.Transparent)
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(13.dp),
+                            color = tokens.surface,
+                            border = BorderStroke(0.75.dp, tokens.divider),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .clickable(onClick = onBackClick)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = tokens.primaryText,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = tokens.surface.copy(alpha = 0.94f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (query.isNotEmpty()) tokens.primaryAccent.copy(alpha = 0.65f) else tokens.divider
+                            ),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                placeholder = {
+                                    Text(
+                                        "Search chats, usernames, messages...",
+                                        fontSize = 13.5.sp,
+                                        color = tokens.secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
+                                },
+                                trailingIcon = {
+                                    if (query.isNotEmpty()) {
+                                        IconButton(onClick = { query = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear search", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { chatPreferences.addRecentSearch(query) }
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedTextColor = tokens.primaryText,
+                                    unfocusedTextColor = tokens.primaryText
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
                             )
                         }
-                    },
-                    title = {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = {
-                                Text(
-                                    "Search chats, usernames, messages, email...",
-                                    fontSize = 14.sp,
-                                    color = tokens.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent)
-                            },
-                            trailingIcon = {
-                                if (query.isNotEmpty()) {
-                                    IconButton(onClick = { query = "" }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Clear search", tint = tokens.secondaryText)
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = { chatPreferences.addRecentSearch(query) }
-                            ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = tokens.primaryText,
-                                unfocusedTextColor = tokens.primaryText
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
-                        )
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = glassHeaderColor(tokens.isDark)
-                    )
-                )
+                    }
+                }
             }
         ) { paddingValues ->
             Column(
@@ -283,24 +314,31 @@ fun GlobalSearchScreen(
                     .imePadding()
                     .navigationBarsPadding()
             ) {
-                // Scope Chips
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SearchScopeFilter.entries.forEach { scopeItem ->
-                        FilterChip(
-                            selected = selectedScope == scopeItem,
-                            onClick = { selectedScope = scopeItem },
-                            label = { Text(scopeItem.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.20f),
-                                selectedLabelColor = tokens.primaryAccent
+                        val selected = selectedScope == scopeItem
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) tokens.primaryAccent else tokens.surface.copy(alpha = 0.75f),
+                            border = BorderStroke(0.75.dp, if (selected) tokens.primaryAccent else tokens.divider),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { selectedScope = scopeItem }
+                        ) {
+                            Text(
+                                text = scopeItem.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) tokens.onAccent else tokens.secondaryText,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                             )
-                        )
+                        }
                     }
                 }
 
@@ -311,7 +349,7 @@ fun GlobalSearchScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -334,7 +372,7 @@ fun GlobalSearchScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = searchError!!,
@@ -347,23 +385,18 @@ fun GlobalSearchScreen(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (query.isBlank()) {
                         if (recentSearches.isNotEmpty()) {
                             item(key = "recent_header") {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = "Recent Searches",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tokens.primaryAccent
-                                    )
+                                    ZeroTraceSectionTag("Recent Queries")
                                     TextButton(onClick = { chatPreferences.clearRecentSearches() }) {
                                         Text("Clear History", fontSize = 12.sp, color = tokens.secondaryText)
                                     }
@@ -383,7 +416,7 @@ fun GlobalSearchScreen(
                                             .padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.History, contentDescription = null, tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.History, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Text(
                                             text = item,
@@ -403,28 +436,23 @@ fun GlobalSearchScreen(
                         }
 
                         item(key = "suggestions_header") {
-                            Text(
-                                text = "Quick Suggestions",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.primaryAccent,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                            )
+                            ZeroTraceSectionTag("Quick Access", modifier = Modifier.fillMaxWidth())
                         }
 
                         if (savedContacts.isEmpty()) {
                             item(key = "search_tips") {
                                 GlassCard(shape = ZeroTraceRadius.cardShape) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
+                                    Column(modifier = Modifier.padding(18.dp)) {
                                         Text(
                                             text = "Search across your device & ZeroTrace",
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
                                             color = tokens.primaryText
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = "Type a saved contact name, message text, or enter an exact Email ID, Mobile No. (7+ digits), or Username (3+ chars) to discover someone on ZeroTrace.",
-                                            fontSize = 12.sp,
+                                            text = "Type a saved contact name, local message text, or enter an exact Email ID, Mobile No. (7+ digits), or Username (3+ chars) to discover someone on ZeroTrace.",
+                                            fontSize = 12.5.sp,
                                             lineHeight = 18.sp,
                                             color = tokens.secondaryText
                                         )
@@ -435,6 +463,7 @@ fun GlobalSearchScreen(
                             items(savedContacts.take(6), key = { "suggest_${it.id}" }) { contact ->
                                 SearchContactCard(
                                     contact = contact,
+                                    isOnline = contactPresence[contact.id]?.isOnline ?: false,
                                     isSaved = true,
                                     onChat = {
                                         scope.launch {
@@ -457,11 +486,12 @@ fun GlobalSearchScreen(
 
                         if (visibleContacts.isNotEmpty()) {
                             item(key = "sec_contacts") {
-                                SearchSectionLabel("Saved Contacts (${visibleContacts.size})")
+                                ZeroTraceSectionTag("Saved Contacts", trailing = "${visibleContacts.size}", modifier = Modifier.fillMaxWidth())
                             }
                             items(visibleContacts, key = { "sc_${it.id}" }) { contact ->
                                 SearchContactCard(
                                     contact = contact,
+                                    isOnline = contactPresence[contact.id]?.isOnline ?: false,
                                     isSaved = true,
                                     onChat = {
                                         chatPreferences.addRecentSearch(query)
@@ -485,7 +515,7 @@ fun GlobalSearchScreen(
 
                         if (visibleConvs.isNotEmpty()) {
                             item(key = "sec_convs") {
-                                SearchSectionLabel("Conversations (${visibleConvs.size})")
+                                ZeroTraceSectionTag("Conversations", trailing = "${visibleConvs.size}", modifier = Modifier.fillMaxWidth())
                             }
                             items(visibleConvs, key = { "sconv_${it.id}" }) { conv ->
                                 GlassCard(
@@ -507,8 +537,8 @@ fun GlobalSearchScreen(
                                         AvatarView(
                                             name = conv.contactName,
                                             seed = conv.contactId,
-                                            size = 44.dp,
-                                            isOnline = conv.isOnline
+                                            size = 46.dp,
+                                            isOnline = contactPresence[conv.contactId]?.isOnline ?: false
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
@@ -525,7 +555,7 @@ fun GlobalSearchScreen(
                                                 }
                                                 Text(
                                                     text = if (conv.isLocked) "Locked chat" else conv.lastMessage,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 12.5.sp,
                                                     color = tokens.secondaryText,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -534,6 +564,7 @@ fun GlobalSearchScreen(
                                         }
                                         Text(
                                             text = timeFormatter.format(Date(conv.lastMessageTimestamp)),
+                                            style = ZeroTraceNumericStyle,
                                             fontSize = 11.sp,
                                             color = tokens.secondaryText
                                         )
@@ -544,7 +575,7 @@ fun GlobalSearchScreen(
 
                         if (visibleMessages.isNotEmpty()) {
                             item(key = "sec_msgs") {
-                                SearchSectionLabel("Messages (${visibleMessages.size})")
+                                ZeroTraceSectionTag("Messages", trailing = "${visibleMessages.size}", modifier = Modifier.fillMaxWidth())
                             }
                             items(visibleMessages, key = { "smsg_${it.first.id}" }) { (msg, conv) ->
                                 GlassCard(
@@ -574,6 +605,7 @@ fun GlobalSearchScreen(
                                             )
                                             Text(
                                                 text = timeFormatter.format(Date(msg.timestamp)),
+                                                style = ZeroTraceNumericStyle,
                                                 fontSize = 11.sp,
                                                 color = tokens.secondaryText
                                             )
@@ -593,11 +625,12 @@ fun GlobalSearchScreen(
 
                         if (visibleDirectory.isNotEmpty()) {
                             item(key = "sec_dir") {
-                                SearchSectionLabel("ZeroTrace Directory (${visibleDirectory.size})")
+                                ZeroTraceSectionTag("ZeroTrace Directory", trailing = "${visibleDirectory.size}", modifier = Modifier.fillMaxWidth())
                             }
                             items(visibleDirectory, key = { "sdir_${it.id}" }) { remote ->
                                 SearchContactCard(
                                     contact = remote,
+                                    isOnline = false,
                                     isSaved = false,
                                     onChat = {},
                                     onAudioCall = {},
@@ -626,30 +659,30 @@ fun GlobalSearchScreen(
 
                         if (!isLoadingRemote && !hasAnyResults) {
                             item(key = "empty_search") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 48.dp, horizontal = 24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                GlassCard(shape = ZeroTraceRadius.cardShape) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
                                         Icon(
                                             Icons.Default.SearchOff,
                                             contentDescription = null,
                                             tint = tokens.secondaryText,
-                                            modifier = Modifier.size(48.dp)
+                                            modifier = Modifier.size(44.dp)
                                         )
                                         Spacer(modifier = Modifier.height(12.dp))
                                         Text(
                                             text = "No results for \"${query.trim()}\"",
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 16.sp,
+                                            fontSize = 15.5.sp,
                                             color = tokens.primaryText
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
                                             text = "Try a full username (3+ chars), exact Email ID, or 7+ digit phone number.",
-                                            fontSize = 12.5.sp,
+                                            fontSize = 12.sp,
                                             color = tokens.secondaryText
                                         )
                                     }
@@ -664,20 +697,9 @@ fun GlobalSearchScreen(
 }
 
 @Composable
-private fun SearchSectionLabel(text: String) {
-    val tokens = LocalZeroTraceTokens.current
-    Text(
-        text = text,
-        fontSize = 12.5.sp,
-        fontWeight = FontWeight.Bold,
-        color = tokens.primaryAccent,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-    )
-}
-
-@Composable
 private fun SearchContactCard(
     contact: Contact,
+    isOnline: Boolean,
     isSaved: Boolean,
     onChat: () -> Unit,
     onAudioCall: () -> Unit,
@@ -706,8 +728,8 @@ private fun SearchContactCard(
             AvatarView(
                 name = contact.name,
                 seed = contact.avatarSeed.ifBlank { contact.id },
-                size = 44.dp,
-                isOnline = contact.isOnline
+                size = 46.dp,
+                isOnline = isOnline
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -740,10 +762,10 @@ private fun SearchContactCard(
             } else {
                 Button(
                     onClick = onSave,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
-                        contentColor = Color(0xFF02281F)
+                        contentColor = tokens.onAccent
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.height(36.dp)

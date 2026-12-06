@@ -13,16 +13,15 @@ enum class ThemeModeOption(val label: String) {
 }
 
 enum class AccentColorOption(val label: String, val hex: Long) {
-    EMERALD("ZeroTrace Emerald", 0xFF16D6A5),
-    DEEP_TEAL("Deep Teal", 0xFF0DBB91),
-    CYBER_CYAN("Cyber Cyan", 0xFF38BDF8),
-    VAULT_GOLD("Vault Amber", 0xFFFFBE55)
+    ELECTRIC_BLUE("Electric Blue", 0xFF0878F9),
+    CYBER_CYAN("Cyber Cyan", 0xFF19C8FF),
+    SKY_BLUE("Sky Tertiary", 0xFF56A9FF)
 }
 
 enum class ChatWallpaperOption(val label: String) {
-    AMBIENT_TEAL("Ambient Dark Teal"),
-    PURE_OBSIDIAN("Deep Obsidian"),
-    EMERALD_GLOW("Emerald Glow"),
+    MIDNIGHT_NAVY("Midnight Navy"),
+    DEEP_SPACE("Deep Obsidian"),
+    BLUE_HORIZON("Electric Blue Glow"),
     MINIMAL_MATTE("Minimal Matte")
 }
 
@@ -67,14 +66,14 @@ class ChatPreferences(context: Context) {
     val themeMode = _themeMode.asStateFlow()
 
     private val _accentColor = MutableStateFlow(
-        runCatching { AccentColorOption.valueOf(prefs.getString(KEY_ACCENT_COLOR, AccentColorOption.EMERALD.name)!!) }
-            .getOrDefault(AccentColorOption.EMERALD)
+        runCatching { AccentColorOption.valueOf(prefs.getString(KEY_ACCENT_COLOR, AccentColorOption.ELECTRIC_BLUE.name)!!) }
+            .getOrDefault(AccentColorOption.ELECTRIC_BLUE)
     )
     val accentColor = _accentColor.asStateFlow()
 
     private val _chatWallpaper = MutableStateFlow(
-        runCatching { ChatWallpaperOption.valueOf(prefs.getString(KEY_CHAT_WALLPAPER, ChatWallpaperOption.AMBIENT_TEAL.name)!!) }
-            .getOrDefault(ChatWallpaperOption.AMBIENT_TEAL)
+        runCatching { ChatWallpaperOption.valueOf(prefs.getString(KEY_CHAT_WALLPAPER, ChatWallpaperOption.MIDNIGHT_NAVY.name)!!) }
+            .getOrDefault(ChatWallpaperOption.MIDNIGHT_NAVY)
     )
     val chatWallpaper = _chatWallpaper.asStateFlow()
 
@@ -224,8 +223,8 @@ class ChatPreferences(context: Context) {
         _autoDownloadMedia.value = true
         _defaultDisappearingTimer.value = 0L
         _themeMode.value = ThemeModeOption.DARK
-        _accentColor.value = AccentColorOption.EMERALD
-        _chatWallpaper.value = ChatWallpaperOption.AMBIENT_TEAL
+        _accentColor.value = AccentColorOption.ELECTRIC_BLUE
+        _chatWallpaper.value = ChatWallpaperOption.MIDNIGHT_NAVY
         _fontScale.value = FontScaleOption.DEFAULT
         _reduceAnimations.value = false
         _recentSearches.value = emptyList()

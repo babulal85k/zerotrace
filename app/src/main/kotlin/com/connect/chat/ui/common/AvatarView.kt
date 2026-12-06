@@ -6,9 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,16 +27,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.connect.chat.data.local.LocalMediaManager
-import com.connect.chat.ui.theme.ConnectOnlineGreen
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceMainBg
 
 val avatarColors = listOf(
-    Color(0xFF00B894),
+    Color(0xFF0878F9),
     Color(0xFF0284C7),
-    Color(0xFF8E24AA),
-    Color(0xFFD81B60),
-    Color(0xFFE65100),
-    Color(0xFF00897B),
-    Color(0xFF4F46E5)
+    Color(0xFF0E6BA8),
+    Color(0xFF1493C9),
+    Color(0xFF1D4ED8),
+    Color(0xFF0B5394),
+    Color(0xFF2563EB)
 )
 
 fun getAvatarColor(seed: String): Color {
@@ -51,9 +53,11 @@ fun AvatarView(
     size: Dp = 48.dp,
     isOnline: Boolean = false,
     showOnlineBadge: Boolean = true,
-    photoPath: String? = null
+    photoPath: String? = null,
+    accentRing: Boolean = false
 ) {
     val context = LocalContext.current
+    val tokens = LocalZeroTraceTokens.current
     val initial = name.trim().take(1).uppercase().ifEmpty { "?" }
     val bgColor = getAvatarColor(seed.ifEmpty { name })
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = photoPath) {
@@ -64,20 +68,36 @@ fun AvatarView(
         }
     }
 
+    val avatarShape = if (size >= 44.dp) RoundedCornerShape((size.value * 0.34f).dp) else CircleShape
+
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
+        val ringModifier = if (accentRing || (showOnlineBadge && isOnline)) {
+            Modifier.border(
+                width = 1.6.dp,
+                brush = Brush.linearGradient(
+                    listOf(tokens.primaryAccent, tokens.secondaryAccent.copy(alpha = 0.7f))
+                ),
+                shape = avatarShape
+            )
+        } else {
+            Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), avatarShape)
+        }
+
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(CircleShape)
+                .clip(avatarShape)
+                .then(ringModifier)
+                .padding(if (accentRing || (showOnlineBadge && isOnline)) 2.dp else 0.dp)
+                .clip(avatarShape)
                 .background(
                     Brush.linearGradient(
                         colors = listOf(bgColor, bgColor.copy(alpha = 0.72f))
                     )
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (bitmap != null) {
@@ -91,21 +111,21 @@ fun AvatarView(
                 Text(
                     text = initial,
                     color = Color.White,
-                    fontSize = (size.value * 0.42f).sp,
+                    fontSize = (size.value * 0.40f).sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
         if (showOnlineBadge && isOnline) {
-            val badgeSize = (size.value * 0.28f).dp
+            val badgeSize = (size.value * 0.27f).coerceAtLeast(10f).dp
             Box(
                 modifier = Modifier
                     .size(badgeSize)
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
-                    .background(ConnectOnlineGreen)
-                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .background(tokens.success)
+                    .border(2.dp, if (tokens.isDark) ZeroTraceMainBg else tokens.surface, CircleShape)
             )
         }
     }

@@ -118,9 +118,13 @@ import com.connect.chat.ui.common.BiometricHelper
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
 import com.connect.chat.ui.common.getAvatarColor
+import com.connect.chat.ui.components.ZeroTraceSectionTag
+import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
+import com.connect.chat.ui.theme.blueGlow
 
 @Composable
 fun SettingsTabContent(
@@ -212,7 +216,7 @@ fun SettingsTabContent(
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showEditIdsDialog by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
-    var pendingPinPurpose by remember { mutableStateOf("pin") } // "app", "vault", "pin"
+    var pendingPinPurpose by remember { mutableStateOf("pin") }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -231,10 +235,9 @@ fun SettingsTabContent(
     var avatarSeedDraft by remember(currentAvatarSeed) { mutableStateOf(currentAvatarSeed) }
 
     val presetAvatarSeeds = remember(uid) {
-        listOf(uid, "emerald_0", "ocean_1", "violet_2", "rose_3", "amber_4", "indigo_6")
+        listOf(uid, "blue_0", "cyan_1", "navy_2", "sky_3", "cobalt_4", "arctic_5")
     }
 
-    // Dialogs
     if (showEditProfileDialog) {
         AlertDialog(
             onDismissRequest = { showEditProfileDialog = false },
@@ -291,7 +294,7 @@ fun SettingsTabContent(
                         onUpdateProfile(nameDraft, statusDraft, emailDraft, phoneDraft, avatarSeedDraft)
                         showEditProfileDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                 ) { Text("Save", fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { showEditProfileDialog = false }) { Text("Cancel") } }
@@ -315,7 +318,7 @@ fun SettingsTabContent(
                         onUpdateContactIds(emailDraft, phoneDraft)
                         showEditIdsDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                 ) { Text("Save", fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { showEditIdsDialog = false }) { Text("Cancel") } }
@@ -451,7 +454,7 @@ fun SettingsTabContent(
                         showPrivacyPolicyDialog = false
                         runCatching { uriHandler.openUri("https://github.com/babulal85k/Connect/blob/main/PRIVACY_POLICY.md") }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                 ) { Text("Open Online", fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { showPrivacyPolicyDialog = false }) { Text("Close") } }
@@ -522,13 +525,101 @@ fun SettingsTabContent(
         }.getOrNull() ?: ("1.14" to 8L)
     }
 
+    val activeLocksCount = listOf(
+        isAppLockEnabled,
+        isVaultLockEnabled,
+        isBiometricEnabled && biometricAvailable,
+        defaultDisappearing > 0L
+    ).count { it }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Privacy & Security Telemetry Dashboard Banner
+        item(key = "security_telemetry_banner") {
+            GlassCard(
+                shape = ZeroTraceRadius.elevatedCardShape,
+                elevated = true,
+                selected = true,
+                modifier = Modifier.blueGlow(tokens.primaryAccent, alpha = 0.14f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(tokens.primaryAccent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = tokens.primaryAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Security Posture",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.primaryText
+                                )
+                                Text(
+                                    text = "$activeLocksCount of 4 active hardening controls",
+                                    style = ZeroTraceNumericStyle,
+                                    fontSize = 11.5.sp,
+                                    color = tokens.secondaryText
+                                )
+                            }
+                        }
+                        ZeroTraceStatusChip(
+                            text = if (firebaseStatus == FirebaseConnectionStatus.CONNECTED) "RELAY ONLINE" else firebaseStatus.name,
+                            accent = if (firebaseStatus == FirebaseConnectionStatus.CONNECTED) tokens.success else tokens.warning
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SecurityPosturePill(
+                            label = "App Lock",
+                            value = if (isAppLockEnabled) "ON" else "OFF",
+                            active = isAppLockEnabled,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SecurityPosturePill(
+                            label = "Vault Lock",
+                            value = if (isVaultLockEnabled) "ON" else "OFF",
+                            active = isVaultLockEnabled,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SecurityPosturePill(
+                            label = "Biometrics",
+                            value = if (biometricAvailable && isBiometricEnabled) "READY" else "OFF",
+                            active = biometricAvailable && isBiometricEnabled,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
         // ACCOUNT
-        item(key = "cat_account") { SettingsCategoryHeader("ACCOUNT") }
+        item(key = "cat_account") {
+            ZeroTraceSectionTag(label = "Account", trailing = "Local Identity")
+        }
         item(key = "card_account") {
             GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -545,6 +636,7 @@ fun SettingsTabContent(
                             seed = currentAvatarSeed,
                             size = 62.dp,
                             isOnline = shareOnlineStatus,
+                            accentRing = true,
                             photoPath = avatarPhotoPath
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -553,8 +645,18 @@ fun SettingsTabContent(
                             Text(statusMessage, fontSize = 12.sp, color = tokens.primaryAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(handle, fontSize = 11.5.sp, color = tokens.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { showEditProfileDialog = true }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = tokens.primaryAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(0.6.dp, tokens.primaryAccent.copy(alpha = 0.38f)),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showEditProfileDialog = true }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
 
@@ -574,7 +676,7 @@ fun SettingsTabContent(
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Email, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+                        SettingsIconBadge(icon = Icons.Default.Email, tint = tokens.primaryAccent)
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Account Information & IDs", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
@@ -600,7 +702,9 @@ fun SettingsTabContent(
         }
 
         // PRIVACY
-        item(key = "cat_privacy") { SettingsCategoryHeader("PRIVACY") }
+        item(key = "cat_privacy") {
+            ZeroTraceSectionTag(label = "Privacy Controls")
+        }
         item(key = "card_privacy") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -666,7 +770,9 @@ fun SettingsTabContent(
         }
 
         // SECURITY
-        item(key = "cat_security") { SettingsCategoryHeader("SECURITY") }
+        item(key = "cat_security") {
+            ZeroTraceSectionTag(label = "Security & Hardware Locks")
+        }
         item(key = "card_security") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -720,11 +826,11 @@ fun SettingsTabContent(
                             pendingPinPurpose = "pin"
                             showSetPinDialog = true
                         }) {
-                            Text(if (hasPinSet) "Change Lock PIN" else "Set Lock PIN", color = tokens.primaryAccent)
+                            Text(if (hasPinSet) "Change Lock PIN" else "Set Lock PIN", color = tokens.primaryAccent, fontWeight = FontWeight.SemiBold)
                         }
                         if (isAppLockEnabled) {
                             TextButton(onClick = { appLockManager.lockApp() }) {
-                                Text("Lock Now", color = tokens.warning)
+                                Text("Lock Now", color = tokens.warning, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -759,7 +865,6 @@ fun SettingsTabContent(
                         onClick = onOpenPrivacyInfo
                     )
                     HorizontalDivider(color = tokens.divider)
-                    // Device Sessions & Relay Status
                     Column(modifier = Modifier.padding(vertical = 10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -776,7 +881,7 @@ fun SettingsTabContent(
                             }
                             if (!isBgServiceRunning) {
                                 TextButton(onClick = { ConnectBackgroundService.start(context) }) {
-                                    Text("Start", color = tokens.primaryAccent)
+                                    Text("Start", color = tokens.primaryAccent, fontWeight = FontWeight.Bold)
                                 }
                             } else {
                                 Icon(Icons.Default.CheckCircle, contentDescription = "Active", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
@@ -811,7 +916,9 @@ fun SettingsTabContent(
         }
 
         // APPEARANCE
-        item(key = "cat_appearance") { SettingsCategoryHeader("APPEARANCE") }
+        item(key = "cat_appearance") {
+            ZeroTraceSectionTag(label = "Appearance")
+        }
         item(key = "card_appearance") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -855,7 +962,9 @@ fun SettingsTabContent(
         }
 
         // STORAGE
-        item(key = "cat_storage") { SettingsCategoryHeader("STORAGE") }
+        item(key = "cat_storage") {
+            ZeroTraceSectionTag(label = "Storage & Media")
+        }
         item(key = "card_storage") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -878,7 +987,9 @@ fun SettingsTabContent(
         }
 
         // ABOUT
-        item(key = "cat_about") { SettingsCategoryHeader("ABOUT") }
+        item(key = "cat_about") {
+            ZeroTraceSectionTag(label = "About & Legal")
+        }
         item(key = "card_about") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -926,6 +1037,7 @@ fun SettingsTabContent(
                 OutlinedButton(
                     onClick = onSignOut,
                     shape = ZeroTraceRadius.buttonShape,
+                    border = BorderStroke(0.9.dp, tokens.error.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -953,16 +1065,53 @@ fun SettingsTabContent(
 }
 
 @Composable
-private fun SettingsCategoryHeader(title: String) {
+private fun SecurityPosturePill(
+    label: String,
+    value: String,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
     val tokens = LocalZeroTraceTokens.current
-    Text(
-        text = title,
-        fontSize = 11.5.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.sp,
-        color = tokens.primaryAccent,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-    )
+    val accent = if (active) tokens.success else tokens.secondaryText
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = tokens.surface.copy(alpha = 0.9f),
+        border = BorderStroke(0.6.dp, if (active) tokens.success.copy(alpha = 0.42f) else tokens.divider),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                text = value,
+                style = ZeroTraceNumericStyle,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                color = tokens.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsIconBadge(
+    icon: ImageVector,
+    tint: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+    }
 }
 
 @Composable
@@ -977,10 +1126,10 @@ private fun SettingsNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+        SettingsIconBadge(icon = icon, tint = tokens.primaryAccent)
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
@@ -1006,11 +1155,9 @@ private fun SettingsSwitchRow(
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (enabled) tokens.primaryAccent else tokens.secondaryText,
-            modifier = Modifier.size(20.dp)
+        SettingsIconBadge(
+            icon = icon,
+            tint = if (enabled) tokens.primaryAccent else tokens.secondaryText
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1044,25 +1191,13 @@ private fun SettingsUnavailableRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = tokens.secondaryText, modifier = Modifier.size(20.dp))
+        SettingsIconBadge(icon = icon, tint = tokens.secondaryText)
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(text = title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = tokens.secondaryText)
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = tokens.warning.copy(alpha = 0.14f),
-                    border = BorderStroke(0.5.dp, tokens.warning.copy(alpha = 0.4f))
-                ) {
-                    Text(
-                        text = "UNAVAILABLE",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.warning,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+                ZeroTraceStatusChip(text = "UNAVAILABLE", accent = tokens.warning)
             }
             Text(text = reason, fontSize = 11.5.sp, color = tokens.secondaryText)
         }

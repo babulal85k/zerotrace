@@ -153,7 +153,7 @@ fun BlockedContactsScreen(
                         Button(
                             onClick = { showAddBlockDialog = true },
                             shape = ZeroTraceRadius.buttonShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                         ) {
                             Text("Block a Saved Contact", fontWeight = FontWeight.Bold)
                         }

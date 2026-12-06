@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -49,8 +48,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.data.local.AppLockManager
 import com.connect.chat.ui.theme.ConnectAmbientBackground
-import com.connect.chat.ui.theme.ConnectMissedRed
-import com.connect.chat.ui.theme.ConnectTeal
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.glassSurfaceColor
@@ -135,7 +132,7 @@ fun PinEntryDialog(
                 )
                 if (errorText != null) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(text = errorText!!, fontSize = 12.sp, color = ConnectMissedRed)
+                    Text(text = errorText!!, fontSize = 12.sp, color = tokens.error)
                 }
                 if (canUseBiometricOrDevice) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -175,7 +172,7 @@ fun PinEntryDialog(
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = tokens.primaryAccent,
-                    contentColor = Color(0xFF02281F)
+                    contentColor = tokens.onAccent
                 )
             ) {
                 Text(if (isSettingNewPin) "Set PIN" else "Unlock", fontWeight = FontWeight.Bold)
@@ -300,13 +297,13 @@ fun AppLockGateScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ConnectTeal),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     if (errorText != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = errorText!!, fontSize = 12.sp, color = ConnectMissedRed)
+                        Text(text = errorText!!, fontSize = 12.sp, color = tokens.error)
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -322,7 +319,7 @@ fun AppLockGateScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.primaryAccent,
-                            contentColor = Color(0xFF02281F)
+                            contentColor = tokens.onAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()

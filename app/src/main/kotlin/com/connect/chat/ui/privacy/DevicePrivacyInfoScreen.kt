@@ -187,7 +187,7 @@ fun DevicePrivacyInfoScreen(
                 item {
                     PrivacyLayerCard(
                         icon = Icons.Default.CloudQueue,
-                        accent = Color(0xFF38BDF8),
+                        accent = tokens.secondaryAccent,
                         badge = "FIREBASE METADATA",
                         title = "Directory, Presence & WebRTC Signaling",
                         description = "Your searchable profile (/users: name, email, phone, bio), online/last-seen status (/presence), active call offers/ICE candidates (/calls), and session audit logs (/activity) are stored in Firebase RTDB so contacts can discover and call you. Profile photos stay local on your device."
@@ -200,7 +200,7 @@ fun DevicePrivacyInfoScreen(
                         shape = ZeroTraceRadius.buttonShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.primaryAccent,
-                            contentColor = Color(0xFF02281F)
+                            contentColor = tokens.onAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -285,9 +285,9 @@ fun EncryptionInfoScreen(
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
                             EncryptionSpecRow("App / Vault Lock Hash", "SHA-256 PIN + OS BiometricPrompt", tokens.primaryAccent)
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
-                            EncryptionSpecRow("Voice & Video Transport", "WebRTC DTLS-SRTP + TLS", tokens.primaryAccent)
+                            EncryptionSpecRow("Voice & Video Transport", "WebRTC DTLS-SRTP + TLS", tokens.success)
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
-                            EncryptionSpecRow("Relay Transport", "HTTPS / TLS (Firebase RTDB)", Color(0xFF38BDF8))
+                            EncryptionSpecRow("Relay Transport", "HTTPS / TLS (Firebase RTDB)", tokens.secondaryAccent)
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
                             EncryptionSpecRow("Chat DB Encryption", "OS Sandbox Only (No SQLCipher)", tokens.warning)
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))

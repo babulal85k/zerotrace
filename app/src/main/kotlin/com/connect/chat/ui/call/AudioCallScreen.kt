@@ -53,8 +53,7 @@ import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.theme.ConnectDarkBackground
-import com.connect.chat.ui.theme.ConnectMissedRed
-import com.connect.chat.ui.theme.ConnectTeal
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import java.util.Locale
 
 @Composable
@@ -64,6 +63,7 @@ fun AudioCallScreen(
     onCallEnded: () -> Unit
 ) {
     val context = LocalContext.current
+    val tokens = LocalZeroTraceTokens.current
     val app = ConnectApp.instance
     val callManager = app.callManager
     val callSession by callManager.currentCall.collectAsStateWithLifecycle()
@@ -126,7 +126,7 @@ fun AudioCallScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0F262C),
+                        Color(0xFF0B2038),
                         ConnectDarkBackground
                     )
                 )
@@ -150,7 +150,7 @@ fun AudioCallScreen(
                     Icon(
                         Icons.Default.Lock,
                         contentDescription = null,
-                        tint = ConnectTeal,
+                        tint = tokens.secondaryAccent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -178,14 +178,14 @@ fun AudioCallScreen(
                         modifier = Modifier
                             .size((130 * waveScale2).dp)
                             .clip(CircleShape)
-                            .background(ConnectTeal.copy(alpha = 0.08f))
+                            .background(tokens.primaryAccent.copy(alpha = 0.12f))
                     )
                     // Inner wave
                     Box(
                         modifier = Modifier
                             .size((130 * waveScale1).dp)
                             .clip(CircleShape)
-                            .background(ConnectTeal.copy(alpha = 0.18f))
+                            .background(tokens.secondaryAccent.copy(alpha = 0.22f))
                     )
                 }
 
@@ -225,7 +225,7 @@ fun AudioCallScreen(
             Text(
                 text = statusText,
                 fontSize = 16.sp,
-                color = if (session?.callState == CallState.CONNECTED) ConnectTeal else Color.LightGray
+                color = if (session?.callState == CallState.CONNECTED) tokens.secondaryAccent else Color.LightGray
             )
         }
 
@@ -234,7 +234,7 @@ fun AudioCallScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 50.dp, start = 32.dp, end = 32.dp),
-            color = Color(0xFF1E2A30),
+            color = tokens.secondaryBg,
             shape = RoundedCornerShape(36.dp),
             shadowElevation = 8.dp
         ) {
@@ -250,7 +250,7 @@ fun AudioCallScreen(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(if (isSpeakerOn) Color(0xFF2C3E47) else Color.White)
+                        .background(if (isSpeakerOn) tokens.elevatedSurface else Color.White)
                 ) {
                     Icon(
                         imageVector = Icons.Default.VolumeUp,
@@ -265,7 +265,7 @@ fun AudioCallScreen(
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(ConnectMissedRed)
+                        .background(tokens.error)
                 ) {
                     Icon(
                         imageVector = Icons.Default.CallEnd,
@@ -282,7 +282,7 @@ fun AudioCallScreen(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(if (isMuted) Color.White else Color(0xFF2C3E47))
+                        .background(if (isMuted) Color.White else Color(0xFF183B5B))
                 ) {
                     Icon(
                         imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,

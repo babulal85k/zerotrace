@@ -53,8 +53,8 @@ import com.connect.chat.ui.profile.ProfileScreen
 import com.connect.chat.ui.search.GlobalSearchScreen
 import com.connect.chat.ui.settings.BlockedContactsScreen
 import com.connect.chat.ui.settings.StorageManagementScreen
-import com.connect.chat.ui.theme.ConnectTeal
 import com.connect.chat.ui.theme.LocalReduceMotion
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import kotlinx.coroutines.launch
 
 @Composable
@@ -66,12 +66,13 @@ fun MainNavigation() {
   val incomingCallEvent by app.firebaseRelay.incomingCall.collectAsStateWithLifecycle()
   val pendingNavTarget by app.pendingNavTarget.collectAsStateWithLifecycle()
   val reduceMotion = LocalReduceMotion.current
+  val tokens = LocalZeroTraceTokens.current
   val scope = rememberCoroutineScope()
 
   when (val currentAuth = authState) {
     AuthState.Loading -> {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = ConnectTeal)
+        CircularProgressIndicator(color = tokens.primaryAccent)
       }
     }
     AuthState.Unauthenticated -> {
@@ -237,7 +238,10 @@ fun MainNavigation() {
                 permissionMissingMessage = null
                 PermissionUtils.openAppSettings(context)
               },
-              colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+              colors = ButtonDefaults.buttonColors(
+                containerColor = tokens.primaryAccent,
+                contentColor = tokens.onAccent
+              )
             ) {
               Text("Open Settings")
             }

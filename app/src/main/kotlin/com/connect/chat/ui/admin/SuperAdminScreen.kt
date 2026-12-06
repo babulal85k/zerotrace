@@ -82,17 +82,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val AdminBgTop = Color(0xFF060A11)
-private val AdminBgBottom = Color(0xFF0B1220)
-private val AdminCardBg = Color(0xFF101929)
-private val AdminCardElevated = Color(0xFF152236)
-private val AdminBorder = Color(0xFF22324B)
-private val AdminGold = Color(0xFFF5B942)
-private val AdminEmerald = Color(0xFF22E58A)
-private val AdminCyan = Color(0xFF38BDF8)
-private val AdminRed = Color(0xFFFF5A5F)
-private val AdminTextPrimary = Color(0xFFF1F5F9)
-private val AdminTextSecondary = Color(0xFF94A3B8)
+private val AdminBgTop = Color(0xFF061426)
+private val AdminBgBottom = Color(0xFF0B2038)
+private val AdminCardBg = Color(0xFF102B46)
+private val AdminCardElevated = Color(0xFF183B5B)
+private val AdminBorder = Color(0xFF294966)
+private val AdminGold = Color(0xFF56A9FF)
+private val AdminEmerald = Color(0xFF35D6A0)
+private val AdminCyan = Color(0xFF19C8FF)
+private val AdminRed = Color(0xFFFF647C)
+private val AdminTextPrimary = Color(0xFFF0F6FF)
+private val AdminTextSecondary = Color(0xFF9CB2C9)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -805,8 +805,8 @@ private fun AdminActivityCard(event: AdminActivityEvent) {
         "SIGNED_OUT" -> AdminRed
         "MESSAGE_SENT" -> AdminCyan
         "CALL_STARTED" -> AdminGold
-        "STATUS_POSTED" -> Color(0xFFA78BFA)
-        "PROFILE_UPDATED" -> Color(0xFFFB923C)
+        "STATUS_POSTED" -> Color(0xFF0878F9)
+        "PROFILE_UPDATED" -> Color(0xFF56A9FF)
         else -> AdminTextSecondary
     }
     Surface(

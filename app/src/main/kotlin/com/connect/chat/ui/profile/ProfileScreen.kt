@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -47,7 +48,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,8 +58,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -82,13 +81,14 @@ import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.getAvatarColor
 import com.connect.chat.ui.components.QrCodeView
+import com.connect.chat.ui.components.ZeroTraceSectionTag
+import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.glassHeaderColor
+import com.connect.chat.ui.theme.blueGlow
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
     onBackClick: () -> Unit,
@@ -146,13 +146,13 @@ fun ProfileScreen(
     }
 
     val presetSeeds = remember(uid) {
-        listOf(uid, "emerald_0", "ocean_1", "violet_2", "rose_3", "amber_4", "indigo_6")
+        listOf(uid, "blue_0", "cyan_1", "navy_2", "sky_3", "cobalt_4", "arctic_5")
     }
 
     if (showEditDialog) {
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
-            title = { Text("Edit Profile", fontWeight = FontWeight.Bold) },
+            title = { Text("Edit Identity Profile", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -250,7 +250,7 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
-                        contentColor = Color(0xFF02281F)
+                        contentColor = tokens.onAccent
                     )
                 ) {
                     Text("Save", fontWeight = FontWeight.Bold)
@@ -266,31 +266,75 @@ fun ProfileScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                TopAppBar(
-                    title = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), Color.Transparent)
+                            )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = tokens.surface,
+                        border = BorderStroke(0.75.dp, tokens.divider),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable(onClick = onBackClick)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = tokens.primaryText, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Profile",
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             color = tokens.primaryText
                         )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBackClick) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = tokens.primaryText)
+                        Text(
+                            text = "IDENTITY & DEVICE PASSPORT",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.9.sp,
+                            color = tokens.secondaryText
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = tokens.surface,
+                        border = BorderStroke(0.75.dp, tokens.divider),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable { showEditDialog = true }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
                         }
-                    },
-                    actions = {
-                        IconButton(onClick = { showEditDialog = true }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = tokens.primaryAccent)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = tokens.surface,
+                        border = BorderStroke(0.75.dp, tokens.divider),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable(onClick = onOpenSettings)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Settings, contentDescription = "Account Settings", tint = tokens.primaryText, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "Account Settings", tint = tokens.primaryText)
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = glassHeaderColor(tokens.isDark)
-                    )
-                )
+                    }
+                }
             }
         ) { paddingValues ->
             LazyColumn(
@@ -307,53 +351,73 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(20.dp),
+                                .padding(22.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    }
+                                modifier = Modifier.blueGlow(tokens.primaryAccent, alpha = 0.24f, radiusScale = 1.1f),
+                                contentAlignment = Alignment.BottomEnd
                             ) {
-                                AvatarView(
-                                    name = displayName,
-                                    seed = avatarSeed,
-                                    size = 86.dp,
-                                    isOnline = shareOnlineStatus,
-                                    photoPath = avatarPhotoPath
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(28.dp))
+                                        .clickable {
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        }
+                                ) {
+                                    AvatarView(
+                                        name = displayName,
+                                        seed = avatarSeed,
+                                        size = 92.dp,
+                                        isOnline = shareOnlineStatus,
+                                        accentRing = true,
+                                        photoPath = avatarPhotoPath
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = tokens.primaryAccent,
+                                    border = BorderStroke(2.dp, tokens.elevatedSurface),
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clickable {
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = "Change Photo", tint = tokens.onAccent, modifier = Modifier.size(14.dp))
+                                    }
+                                }
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = displayName,
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.ExtraBold,
                                 color = tokens.primaryText
                             )
-                            Text(
-                                text = usernameSlug,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = tokens.primaryAccent
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
+                            ZeroTraceStatusChip(text = usernameSlug)
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = statusMsg,
                                 fontSize = 13.sp,
                                 color = tokens.secondaryText,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Button(
                                     onClick = { showEditDialog = true },
                                     shape = ZeroTraceRadius.buttonShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = tokens.primaryAccent,
-                                        contentColor = Color(0xFF02281F)
-                                    )
+                                        contentColor = tokens.onAccent
+                                    ),
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -362,11 +426,12 @@ fun ProfileScreen(
                                 OutlinedButton(
                                     onClick = onOpenPrivacyInfo,
                                     shape = ZeroTraceRadius.buttonShape,
-                                    border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.45f))
+                                    border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.42f)),
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) {
                                     Icon(Icons.Default.Lock, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Device-Only", color = tokens.primaryAccent, fontSize = 13.sp)
+                                    Text("Device-Only", color = tokens.primaryAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -375,6 +440,8 @@ fun ProfileScreen(
 
                 // Scannable QR Code Card
                 item {
+                    ZeroTraceSectionTag("Identity QR Passport", modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.height(6.dp))
                     GlassCard(shape = ZeroTraceRadius.cardShape) {
                         Column(
                             modifier = Modifier
@@ -396,7 +463,15 @@ fun ProfileScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(14.dp))
-                            QrCodeView(payload = qrPayload, size = 180.dp)
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = tokens.secondaryBg,
+                                border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.35f))
+                            ) {
+                                Box(modifier = Modifier.padding(14.dp)) {
+                                    QrCodeView(payload = qrPayload, size = 176.dp)
+                                }
+                            }
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = "Share your ID ($primaryHandle) so trusted contacts can find and save you on ZeroTrace.",
@@ -404,7 +479,7 @@ fun ProfileScreen(
                                 color = tokens.secondaryText,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -415,11 +490,12 @@ fun ProfileScreen(
                                         Toast.makeText(context, "Copied ZeroTrace ID", Toast.LENGTH_SHORT).show()
                                     },
                                     shape = ZeroTraceRadius.buttonShape,
-                                    modifier = Modifier.weight(1f)
+                                    border = BorderStroke(1.dp, tokens.divider),
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Copy ID", color = tokens.primaryAccent, fontSize = 13.sp)
+                                    Text("Copy ID", color = tokens.primaryAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Button(
                                     onClick = {
@@ -435,9 +511,9 @@ fun ProfileScreen(
                                     shape = ZeroTraceRadius.buttonShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = tokens.primaryAccent,
-                                        contentColor = Color(0xFF02281F)
+                                        contentColor = tokens.onAccent
                                     ),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).height(44.dp)
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -448,17 +524,28 @@ fun ProfileScreen(
                     }
                 }
 
+                // Privacy Status Bento Grid
+                item {
+                    ZeroTraceSectionTag("Privacy Telemetry", modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProfileBentoTile("App Lock", if (isAppLockEnabled) "Armed" else "Off", isAppLockEnabled, Modifier.weight(1f))
+                            ProfileBentoTile("Presence", if (shareOnlineStatus) "Visible" else "Stealth", shareOnlineStatus, Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProfileBentoTile("Read Receipts", if (sendReadReceipts) "Enabled" else "Off", sendReadReceipts, Modifier.weight(1f))
+                            ProfileBentoTile("Profile Photo", "Local Only", true, Modifier.weight(1f))
+                        }
+                    }
+                }
+
                 // Account Information
                 item {
+                    ZeroTraceSectionTag("Account Identifiers", modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.height(6.dp))
                     GlassCard(shape = ZeroTraceRadius.cardShape) {
                         Column(modifier = Modifier.padding(18.dp)) {
-                            Text(
-                                text = "Account Information",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.primaryText
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
                             CopyableAccountRow(
                                 label = "Firebase UID",
                                 value = uid,
@@ -493,53 +580,23 @@ fun ProfileScreen(
                     }
                 }
 
-                // Privacy Status Card
-                item {
-                    GlassCard(shape = ZeroTraceRadius.cardShape) {
-                        Column(modifier = Modifier.padding(18.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Shield, contentDescription = null, tint = tokens.primaryAccent)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Privacy Status",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = tokens.primaryText
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            ProfileStatusRow("App Lock", if (isAppLockEnabled) "Enabled" else "Off")
-                            ProfileStatusRow("Online Visibility", if (shareOnlineStatus) "Visible" else "Hidden")
-                            ProfileStatusRow("Read Receipts", if (sendReadReceipts) "Enabled" else "Off")
-                            ProfileStatusRow("Profile Photo", "Stored locally on device only")
-                        }
-                    }
-                }
-
                 // Linked Devices
                 item {
+                    ZeroTraceSectionTag("Active Hardware", modifier = Modifier.fillMaxWidth())
+                    Spacer(modifier = Modifier.height(6.dp))
                     GlassCard(shape = ZeroTraceRadius.cardShape) {
                         Column(modifier = Modifier.padding(18.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Devices, contentDescription = null, tint = tokens.primaryAccent)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Linked Devices",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = tokens.primaryText
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Icon(Icons.Default.Devices, contentDescription = null, tint = tokens.primaryAccent)
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${Build.MANUFACTURER} ${Build.MODEL} (This Device)",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = "${Build.MANUFACTURER} ${Build.MODEL}",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
                                         color = tokens.primaryText
                                     )
                                     Text(
@@ -548,18 +605,7 @@ fun ProfileScreen(
                                         color = tokens.primaryAccent
                                     )
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = tokens.primaryAccent.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = "PRIMARY",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tokens.primaryAccent,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                                ZeroTraceStatusChip(text = "PRIMARY")
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             Surface(
@@ -588,6 +634,7 @@ fun ProfileScreen(
                     OutlinedButton(
                         onClick = onOpenSettings,
                         shape = ZeroTraceRadius.buttonShape,
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -598,6 +645,45 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ProfileBentoTile(
+    label: String,
+    value: String,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalZeroTraceTokens.current
+    GlassCard(
+        shape = ZeroTraceRadius.cardShape,
+        selected = highlighted,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = if (highlighted) tokens.primaryAccent else tokens.secondaryText,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    fontSize = 11.5.sp,
+                    color = tokens.secondaryText
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (highlighted) tokens.primaryAccent else tokens.primaryText
+            )
         }
     }
 }
@@ -625,19 +711,5 @@ private fun CopyableAccountRow(label: String, value: String, onCopy: (() -> Unit
                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy $label", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
             }
         }
-    }
-}
-
-@Composable
-private fun ProfileStatusRow(label: String, value: String) {
-    val tokens = LocalZeroTraceTokens.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(text = label, fontSize = 13.sp, color = tokens.secondaryText)
-        Text(text = value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tokens.primaryText)
     }
 }

@@ -45,8 +45,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,7 +66,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -79,8 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.connect.chat.data.local.models.Contact
-import com.connect.chat.ui.theme.ConnectOnlineGreen
-import com.connect.chat.ui.theme.ConnectTeal
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceRadius
@@ -248,23 +243,39 @@ fun NewConversationBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "New Conversation",
-                        fontSize = 19.sp,
+                        text = "Private Discovery",
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
+                        color = tokens.primaryAccent
+                    )
+                    Text(
+                        text = "New Conversation",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         color = tokens.primaryText
                     )
                     Text(
-                        text = "Discover trusted people privately without public directory leaks",
+                        text = "Connect privately without public directory exposure",
                         fontSize = 12.sp,
                         color = tokens.secondaryText
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.surface,
+                    border = BorderStroke(0.75.dp, tokens.divider),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clickable(onClick = onDismiss)
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 5 Action Options Selector
             Row(
@@ -275,28 +286,40 @@ fun NewConversationBottomSheet(
             ) {
                 NewChatSheetMode.entries.forEach { mode ->
                     val selected = activeMode == mode
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) tokens.primaryAccent else tokens.surface,
+                        border = BorderStroke(0.75.dp, if (selected) tokens.primaryAccent else tokens.divider),
+                        modifier = Modifier.clickable {
                             activeMode = mode
                             if (mode == NewChatSheetMode.FIND_CONTACTS && !hasContactsPermission) {
                                 contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
                             }
-                        },
-                        leadingIcon = {
-                            Icon(mode.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(mode.label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.22f),
-                            selectedLabelColor = tokens.primaryAccent,
-                            selectedLeadingIconColor = tokens.primaryAccent
-                        )
-                    )
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                mode.icon,
+                                contentDescription = null,
+                                tint = if (selected) tokens.onAccent else tokens.primaryAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = mode.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) tokens.onAccent else tokens.primaryText
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             if (activeMode == NewChatSheetMode.FIND_CONTACTS) {
                 if (!hasContactsPermission) {
@@ -342,7 +365,7 @@ fun NewConversationBottomSheet(
                                 shape = ZeroTraceRadius.buttonShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = tokens.primaryAccent,
-                                    contentColor = Color(0xFF02281F)
+                                    contentColor = tokens.onAccent
                                 )
                             ) {
                                 Text(
@@ -636,7 +659,7 @@ private fun SheetContactRow(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
-                        contentColor = Color(0xFF02281F)
+                        contentColor = tokens.onAccent
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.height(34.dp)
@@ -815,6 +838,7 @@ fun NewChatDialog(
         }
     }
 
+    val tokens = LocalZeroTraceTokens.current
     val isDark = isConnectDarkTheme()
 
     Dialog(onDismissRequest = onDismiss) {
@@ -847,14 +871,14 @@ fun NewChatDialog(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("Exact Email ID, Name, or Mobile No.", fontSize = 13.sp) },
                     leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = ConnectTeal)
+                        Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent)
                     },
                     trailingIcon = {
                         if (isSearching) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = ConnectTeal
+                                color = tokens.primaryAccent
                             )
                         } else if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
@@ -878,7 +902,7 @@ fun NewChatDialog(
                         }
                     ),
                     shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ConnectTeal),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -963,7 +987,7 @@ fun NewChatDialog(
                                                 Icon(
                                                     imageVector = Icons.Default.CheckCircle,
                                                     contentDescription = "Saved ID",
-                                                    tint = ConnectOnlineGreen,
+                                                    tint = tokens.success,
                                                     modifier = Modifier.size(14.dp)
                                                 )
                                             }
@@ -971,7 +995,7 @@ fun NewChatDialog(
                                         Text(
                                             text = handleLine,
                                             fontSize = 11.sp,
-                                            color = ConnectTeal,
+                                            color = tokens.secondaryAccent,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -983,18 +1007,20 @@ fun NewChatDialog(
                                         Button(
                                             onClick = { onSaveContact(contact) },
                                             shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = tokens.primaryAccent,
+                                                contentColor = tokens.onAccent
+                                            ),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                             modifier = Modifier.height(34.dp)
                                         ) {
                                             Icon(
                                                 Icons.Default.BookmarkAdd,
                                                 contentDescription = null,
-                                                modifier = Modifier.size(15.dp),
-                                                tint = Color.White
+                                                modifier = Modifier.size(15.dp)
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Save ID", fontSize = 12.sp, color = Color.White)
+                                            Text("Save ID", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1005,7 +1031,7 @@ fun NewChatDialog(
                                                 Icon(
                                                     Icons.AutoMirrored.Filled.Chat,
                                                     contentDescription = "Chat",
-                                                    tint = ConnectTeal,
+                                                    tint = tokens.primaryAccent,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -1016,7 +1042,7 @@ fun NewChatDialog(
                                                 Icon(
                                                     Icons.Default.Call,
                                                     contentDescription = "Audio Call",
-                                                    tint = ConnectOnlineGreen,
+                                                    tint = tokens.success,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -1027,7 +1053,7 @@ fun NewChatDialog(
                                                 Icon(
                                                     Icons.Default.Videocam,
                                                     contentDescription = "Video Call",
-                                                    tint = ConnectTeal,
+                                                    tint = tokens.secondaryAccent,
                                                     modifier = Modifier.size(19.dp)
                                                 )
                                             }
@@ -1038,7 +1064,7 @@ fun NewChatDialog(
                                                 Icon(
                                                     Icons.Default.DeleteOutline,
                                                     contentDescription = "Delete Contact ID",
-                                                    tint = MaterialTheme.colorScheme.error,
+                                                    tint = tokens.error,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }

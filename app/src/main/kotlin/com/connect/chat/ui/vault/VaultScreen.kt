@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
@@ -59,8 +61,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -113,9 +114,13 @@ import com.connect.chat.data.local.models.VaultCategory
 import com.connect.chat.data.local.models.VaultFileItem
 import com.connect.chat.ui.common.BiometricHelper
 import com.connect.chat.ui.common.PinEntryDialog
+import com.connect.chat.ui.components.ZeroTraceSectionTag
+import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
+import com.connect.chat.ui.theme.blueGlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -233,7 +238,7 @@ fun VaultTabContent(
                         shape = ZeroTraceRadius.buttonShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.primaryAccent,
-                            contentColor = Color(0xFF02281F)
+                            contentColor = tokens.onAccent
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -288,7 +293,7 @@ fun VaultTabContent(
                     onClick = { verificationTarget = null },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
-                        contentColor = Color(0xFF02281F)
+                        contentColor = tokens.onAccent
                     )
                 ) {
                     Text("Done", fontWeight = FontWeight.Bold)
@@ -394,100 +399,158 @@ fun VaultTabContent(
         }
     }
 
+    val visualGalleryChunks = remember(filteredChatMedia, activeSection) {
+        if (activeSection == VaultTabSection.PHOTOS || activeSection == VaultTabSection.VIDEOS) {
+            filteredChatMedia.chunked(2)
+        } else {
+            emptyList()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Hero Vault Security Card
+        // Bento Hero Vault Security Card
         item(key = "vault_hero") {
-            GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true, selected = true) {
+            GlassCard(
+                shape = ZeroTraceRadius.elevatedCardShape,
+                elevated = true,
+                selected = true,
+                modifier = Modifier.blueGlow(tokens.primaryAccent, alpha = 0.14f)
+            ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(15.dp))
                                 .background(tokens.primaryAccent.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.EnhancedEncryption, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(23.dp))
+                            Icon(
+                                Icons.Default.EnhancedEncryption,
+                                contentDescription = null,
+                                tint = tokens.primaryAccent,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Encrypted Local Vault",
                                 fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 color = tokens.primaryText
                             )
-                            Text(
-                                text = "AES-256-GCM • Android Keystore",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.primaryAccent
-                            )
-                        }
-                        if (isVaultLockEnabled) {
-                            OutlinedButton(
-                                onClick = { appLockManager.lockVault() },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = "Lock Vault", tint = tokens.warning, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Lock", fontSize = 12.sp, color = tokens.warning)
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ZeroTraceStatusChip(text = "AES-256-GCM")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Android Keystore",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.secondaryText
+                                )
                             }
-                        } else {
-                            OutlinedButton(
-                                onClick = { showSetPinDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(34.dp)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isVaultLockEnabled) tokens.warning.copy(alpha = 0.14f) else tokens.primaryAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(
+                                0.7.dp,
+                                if (isVaultLockEnabled) tokens.warning.copy(alpha = 0.45f) else tokens.primaryAccent.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (isVaultLockEnabled) appLockManager.lockVault()
+                                    else showSetPinDialog = true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.LockOpen, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(15.dp))
+                                Icon(
+                                    imageVector = if (isVaultLockEnabled) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    contentDescription = if (isVaultLockEnabled) "Lock Vault" else "Set Lock",
+                                    tint = if (isVaultLockEnabled) tokens.warning else tokens.primaryAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Set Lock", fontSize = 12.sp, color = tokens.primaryAccent)
+                                Text(
+                                    text = if (isVaultLockEnabled) "Lock" else "Set Lock",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isVaultLockEnabled) tokens.warning else tokens.primaryAccent
+                                )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "Files imported here are encrypted on disk with AES-256-GCM using a hardware-backed Android Keystore key. Chat media stays in sandboxed private storage.",
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
                         color = tokens.secondaryText
                     )
                     Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = { showImportPickerDialog = true },
-                        enabled = !isImporting,
-                        shape = ZeroTraceRadius.buttonShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tokens.primaryAccent,
-                            contentColor = Color(0xFF02281F)
-                        ),
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(tokens.accentGradient)
+                            .clickable(enabled = !isImporting) { showImportPickerDialog = true },
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (isImporting) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF02281F))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Encrypting file...", fontWeight = FontWeight.Bold)
-                        } else {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Import & Encrypt File", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isImporting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = tokens.onAccent
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Encrypting file...",
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.onAccent
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = tokens.onAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Import & Encrypt File",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    color = tokens.onAccent
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Storage Usage Tiles
+        // Bento 2x2 Storage Telemetry Grid
+        item(key = "vault_metrics_hdr") {
+            ZeroTraceSectionTag(
+                label = "Storage Telemetry",
+                trailing = "100% On-Device"
+            )
+        }
+
         item(key = "vault_metrics") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -505,7 +568,7 @@ fun VaultTabContent(
                         title = "Chat Media Local",
                         value = LocalMediaManager.formatFileSize(storageStats.chatMediaBytes),
                         icon = Icons.Default.Image,
-                        accent = Color(0xFF38BDF8),
+                        accent = tokens.secondaryAccent,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -517,21 +580,21 @@ fun VaultTabContent(
                         title = "SQLite Chat DB",
                         value = "${storageStats.totalMessagesOnDevice} msgs • ${LocalMediaManager.formatFileSize(storageStats.databaseSizeBytes)}",
                         icon = Icons.Default.Storage,
-                        accent = tokens.warning,
+                        accent = tokens.tertiaryAccent,
                         modifier = Modifier.weight(1f)
                     )
                     VaultMetricCard(
                         title = "Cloud Retention",
                         value = "0 Bytes",
                         icon = Icons.Default.CloudOff,
-                        accent = tokens.primaryAccent,
+                        accent = tokens.success,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
-        // Section Chips
+        // Custom Category Pill Bar
         item(key = "vault_sections") {
             Row(
                 modifier = Modifier
@@ -551,15 +614,38 @@ fun VaultTabContent(
                         VaultTabSection.AUDIO -> vaultFiles.count { it.category == VaultCategory.AUDIO } +
                             chatMedia.count { it.type == MessageType.AUDIO }
                     }
-                    FilterChip(
-                        selected = activeSection == section,
-                        onClick = { activeSection = section },
-                        label = { Text("${section.label} ($count)", fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = tokens.primaryAccent.copy(alpha = 0.22f),
-                            selectedLabelColor = tokens.primaryAccent
-                        )
-                    )
+                    val selected = activeSection == section
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = if (selected) tokens.primaryAccent.copy(alpha = 0.16f) else tokens.surface.copy(alpha = 0.72f),
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (selected) tokens.primaryAccent.copy(alpha = 0.6f) else tokens.divider.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable { activeSection = section }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = section.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) tokens.primaryAccent else tokens.secondaryText
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "$count",
+                                style = ZeroTraceNumericStyle,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) tokens.primaryAccent else tokens.primaryText
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -573,12 +659,20 @@ fun VaultTabContent(
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            Icons.Default.EnhancedEncryption,
-                            contentDescription = null,
-                            tint = tokens.primaryAccent.copy(alpha = 0.7f),
-                            modifier = Modifier.size(38.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(tokens.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.EnhancedEncryption,
+                                contentDescription = null,
+                                tint = tokens.primaryAccent,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "No ${activeSection.label.lowercase()} in Vault",
@@ -599,11 +693,9 @@ fun VaultTabContent(
 
         if (filteredVaultFiles.isNotEmpty()) {
             item(key = "hdr_encrypted") {
-                Text(
-                    text = "AES-256-GCM Encrypted Files (${filteredVaultFiles.size})",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.primaryAccent
+                ZeroTraceSectionTag(
+                    label = "AES-256-GCM Encrypted Files",
+                    trailing = "${filteredVaultFiles.size}"
                 )
             }
             items(filteredVaultFiles, key = { "vf_${it.id}" }) { item ->
@@ -636,35 +728,70 @@ fun VaultTabContent(
 
         if (filteredChatMedia.isNotEmpty()) {
             item(key = "hdr_chat_media") {
-                Text(
-                    text = "Device-Local Chat Media (${filteredChatMedia.size})",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.secondaryText
+                ZeroTraceSectionTag(
+                    label = "Device-Local Chat Media",
+                    trailing = "${filteredChatMedia.size}"
                 )
             }
-            items(filteredChatMedia, key = { "cm_${it.id}" }) { msg ->
-                ChatMediaVaultCard(
-                    message = msg,
-                    formattedDate = dateFormatter.format(Date(msg.timestamp)),
-                    onPreview = { previewChatMedia = msg },
-                    onExport = {
-                        scope.launch {
-                            val res = LocalMediaManager.saveMediaToPublicDevice(
+
+            if (visualGalleryChunks.isNotEmpty()) {
+                items(visualGalleryChunks, key = { chunk -> "vg_${chunk.first().id}" }) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { msg ->
+                            ChatMediaGalleryTile(
+                                message = msg,
                                 context = context,
-                                pathOrUri = msg.mediaLocalPath,
-                                fileName = msg.mediaFileName,
-                                mimeType = msg.mediaMimeType,
-                                messageType = msg.type
+                                onPreview = { previewChatMedia = msg },
+                                onExport = {
+                                    scope.launch {
+                                        val res = LocalMediaManager.saveMediaToPublicDevice(
+                                            context = context,
+                                            pathOrUri = msg.mediaLocalPath,
+                                            fileName = msg.mediaFileName,
+                                            mimeType = msg.mediaMimeType,
+                                            messageType = msg.type
+                                        )
+                                        Toast.makeText(context, res.getOrElse { it.message ?: "Export failed" }, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
-                            Toast.makeText(context, res.getOrElse { it.message ?: "Export failed" }, Toast.LENGTH_SHORT).show()
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
-                )
+                }
+            } else {
+                items(filteredChatMedia, key = { "cm_${it.id}" }) { msg ->
+                    ChatMediaVaultCard(
+                        message = msg,
+                        formattedDate = dateFormatter.format(Date(msg.timestamp)),
+                        onPreview = { previewChatMedia = msg },
+                        onExport = {
+                            scope.launch {
+                                val res = LocalMediaManager.saveMediaToPublicDevice(
+                                    context = context,
+                                    pathOrUri = msg.mediaLocalPath,
+                                    fileName = msg.mediaFileName,
+                                    mimeType = msg.mediaMimeType,
+                                    messageType = msg.type
+                                )
+                                Toast.makeText(context, res.getOrElse { it.message ?: "Export failed" }, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                }
             }
         }
 
         // Data Management Actions
+        item(key = "vault_maintenance_hdr") {
+            ZeroTraceSectionTag(label = "Data Lifecycle")
+        }
         item(key = "vault_maintenance") {
             GlassCard(shape = ZeroTraceRadius.cardShape) {
                 Column {
@@ -675,7 +802,15 @@ fun VaultTabContent(
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = tokens.primaryAccent)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Reseed Sample Test Data", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = tokens.primaryText)
@@ -690,7 +825,15 @@ fun VaultTabContent(
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = tokens.error)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.error.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = tokens.error, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Shred & Purge All Local Data", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = tokens.error)
@@ -763,7 +906,7 @@ private fun VaultLockGate(
                 Box(
                     modifier = Modifier
                         .size(64.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(20.dp))
                         .background(tokens.primaryAccent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -790,6 +933,7 @@ private fun VaultLockGate(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -806,7 +950,7 @@ private fun VaultLockGate(
                     shape = ZeroTraceRadius.buttonShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
-                        contentColor = Color(0xFF02281F)
+                        contentColor = tokens.onAccent
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -846,17 +990,18 @@ private fun VaultMetricCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
                     .background(accent.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = value,
-                fontSize = 14.sp,
+                style = ZeroTraceNumericStyle,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = tokens.primaryText,
                 maxLines = 1,
@@ -896,8 +1041,8 @@ private fun VaultEncryptedFileCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
                         .background(tokens.primaryAccent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -915,23 +1060,12 @@ private fun VaultEncryptedFileCard(
                     )
                     Text(
                         text = "${LocalMediaManager.formatFileSize(item.sizeBytes)} • $formattedDate",
+                        style = ZeroTraceNumericStyle,
                         fontSize = 11.5.sp,
                         color = tokens.secondaryText
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = tokens.primaryAccent.copy(alpha = 0.15f),
-                    border = BorderStroke(0.5.dp, tokens.primaryAccent.copy(alpha = 0.4f))
-                ) {
-                    Text(
-                        text = "AES-256-GCM",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.primaryAccent,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
+                ZeroTraceStatusChip(text = "AES-256-GCM")
             }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
@@ -953,6 +1087,112 @@ private fun VaultEncryptedFileCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Delete", fontSize = 12.sp, color = tokens.error)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMediaGalleryTile(
+    message: Message,
+    context: Context,
+    onPreview: () -> Unit,
+    onExport: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalZeroTraceTokens.current
+    val isVideo = message.type == MessageType.VIDEO
+    val thumb by produceState<Bitmap?>(initialValue = null, key1 = message.mediaLocalPath) {
+        value = LocalMediaManager.loadPreviewBitmap(context, message.mediaLocalPath, isVideo = isVideo)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = tokens.surface,
+        border = BorderStroke(0.8.dp, tokens.divider),
+        modifier = modifier
+            .aspectRatio(1.05f)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onPreview)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = message.mediaFileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(tokens.elevatedSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isVideo) Icons.Default.VideoFile else Icons.Default.Image,
+                        contentDescription = null,
+                        tint = tokens.secondaryAccent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                        )
+                    )
+            )
+
+            if (isVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+            }
+
+            IconButton(
+                onClick = onExport,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                Icon(Icons.Default.Download, contentDescription = "Export", tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = message.mediaFileName ?: if (isVideo) "Video" else "Photo",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = LocalMediaManager.formatFileSize(message.mediaSizeBytes ?: 0L),
+                    style = ZeroTraceNumericStyle,
+                    fontSize = 10.sp,
+                    color = tokens.primaryAccent
+                )
             }
         }
     }
@@ -989,10 +1229,10 @@ private fun ChatMediaVaultCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF38BDF8).copy(alpha = 0.14f)),
+                    .background(tokens.secondaryAccent.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = tokens.secondaryAccent, modifier = Modifier.size(20.dp))
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1006,6 +1246,7 @@ private fun ChatMediaVaultCard(
                 )
                 Text(
                     text = "${LocalMediaManager.formatFileSize(message.mediaSizeBytes ?: 0L)} • $formattedDate • Device Local",
+                    style = ZeroTraceNumericStyle,
                     fontSize = 11.sp,
                     color = tokens.secondaryText,
                     maxLines = 1,
@@ -1142,7 +1383,7 @@ private fun DecryptedVaultPreviewDialog(
                                                 Toast.makeText(context, "No viewer installed for ${item.mimeType}", Toast.LENGTH_SHORT).show()
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                                        colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -1238,7 +1479,7 @@ private fun ChatMediaQuickPreviewDialog(
                                 onClick = {
                                     LocalMediaManager.openWithSystemViewer(context, message.mediaLocalPath, message.mediaMimeType)
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                                colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                             ) {
                                 Text("Open Externally", fontWeight = FontWeight.Bold)
                             }

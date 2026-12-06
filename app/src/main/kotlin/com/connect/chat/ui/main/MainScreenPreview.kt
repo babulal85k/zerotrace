@@ -12,8 +12,8 @@ import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.ui.chat.MessageBubbleItem
-import com.connect.chat.ui.theme.ConnectIncomingBubbleLight
-import com.connect.chat.ui.theme.ConnectOutgoingBubbleLight
+import com.connect.chat.ui.theme.ConnectIncomingBubbleDark
+import com.connect.chat.ui.theme.ConnectOutgoingBubbleDark
 import com.connect.chat.ui.theme.ConnectTheme
 import com.connect.chat.ui.vault.VaultTabContent
 
@@ -49,7 +49,7 @@ fun ChatsTabPreview() {
         )
     )
 
-    ConnectTheme {
+    ConnectTheme(darkTheme = true) {
         ChatsTabContent(conversations = sampleConvs, onConversationClick = {})
     }
 }
@@ -57,7 +57,7 @@ fun ChatsTabPreview() {
 @Preview(showBackground = true)
 @Composable
 fun MessageBubblePreview() {
-    ConnectTheme {
+    ConnectTheme(darkTheme = true) {
         Box(modifier = Modifier.padding(16.dp)) {
             MessageBubbleItem(
                 message = Message(
@@ -71,8 +71,8 @@ fun MessageBubblePreview() {
                     timestamp = System.currentTimeMillis()
                 ),
                 isOutgoing = true,
-                outgoingBg = ConnectOutgoingBubbleLight,
-                incomingBg = ConnectIncomingBubbleLight
+                outgoingBg = ConnectOutgoingBubbleDark,
+                incomingBg = ConnectIncomingBubbleDark
             )
         }
     }
@@ -81,7 +81,7 @@ fun MessageBubblePreview() {
 @Preview(showBackground = true)
 @Composable
 fun VaultTabPreview() {
-    ConnectTheme {
+    ConnectTheme(darkTheme = true) {
         VaultTabContent(
             storageStats = StorageStats(
                 totalMessagesOnDevice = 142,

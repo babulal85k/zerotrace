@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -110,10 +112,13 @@ import com.connect.chat.data.local.models.StatusItem
 import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
+import com.connect.chat.ui.components.ZeroTraceSectionTag
+import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.emeraldGlow
+import com.connect.chat.ui.theme.blueGlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -128,13 +133,13 @@ private data class StatusGroup(
 )
 
 private val STATUS_BG_PALETTE = listOf(
-    "#0D735D",
-    "#0F4C5C",
-    "#3949AB",
-    "#6A1B9A",
-    "#AD1457",
-    "#2E7D32",
-    "#263238"
+    "#0B2038",
+    "#084B9E",
+    "#102B46",
+    "#0E6BA8",
+    "#183B5B",
+    "#063554",
+    "#0D47A1"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -194,7 +199,10 @@ fun StatusTabContent(
                     latestTimestamp = latest.timestamp
                 )
             }
-            .sortedByDescending { it.latestTimestamp }
+            .sortedWith(
+                compareByDescending<StatusGroup> { it.hasUnviewed }
+                    .thenByDescending { it.latestTimestamp }
+            )
     }
 
     val recentGroups = remember(contactGroups) { contactGroups.filter { it.hasUnviewed } }
@@ -354,7 +362,7 @@ fun StatusTabContent(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
-                        contentColor = Color(0xFF02281F)
+                        contentColor = tokens.onAccent
                     )
                 ) {
                     Text("Open Settings", fontWeight = FontWeight.Bold)
@@ -450,7 +458,7 @@ fun StatusTabContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "New Status Update",
+                    text = "New Status Story",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = tokens.primaryText
@@ -464,8 +472,8 @@ fun StatusTabContent(
 
                 StatusCreatorOptionRow(
                     icon = Icons.Default.Edit,
-                    title = "Text Status",
-                    subtitle = "Write a colorful text update",
+                    title = "Text Story",
+                    subtitle = "Write a full-bleed dark-gradient card",
                     accent = tokens.primaryAccent,
                     onClick = {
                         showCreatorSheet = false
@@ -476,28 +484,28 @@ fun StatusTabContent(
                     icon = Icons.Default.PhotoCamera,
                     title = "Take Photo",
                     subtitle = "Capture a photo with your camera",
-                    accent = Color(0xFF00BFA5),
+                    accent = tokens.secondaryAccent,
                     onClick = { launchCamera(isVideo = false) }
                 )
                 StatusCreatorOptionRow(
                     icon = Icons.Default.Videocam,
                     title = "Record Video",
                     subtitle = "Record a short video (auto-compressed)",
-                    accent = Color(0xFFE64A19),
+                    accent = tokens.tertiaryAccent,
                     onClick = { launchCamera(isVideo = true) }
                 )
                 StatusCreatorOptionRow(
                     icon = Icons.Default.Image,
                     title = "Choose Photo",
                     subtitle = "Pick a photo from your device",
-                    accent = Color(0xFF9C27B0),
+                    accent = tokens.primaryAccent,
                     onClick = { launchGallery(isVideo = false) }
                 )
                 StatusCreatorOptionRow(
                     icon = Icons.Default.VideoLibrary,
                     title = "Choose Video",
                     subtitle = "Pick a video from your device",
-                    accent = Color(0xFFFF5722),
+                    accent = tokens.success,
                     onClick = { launchGallery(isVideo = true) }
                 )
             }
@@ -568,40 +576,55 @@ fun StatusTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 100.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(top = 6.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Privacy Pill + Settings trigger
-        item(key = "status_privacy_banner") {
-            GlassCard(
-                shape = ZeroTraceRadius.cardShape,
+        // Top Compact Privacy Bar + Quick Compose Actions
+        item(key = "status_privacy_pill") {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = tokens.surface.copy(alpha = 0.86f),
+                border = BorderStroke(0.8.dp, tokens.divider),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(ZeroTraceRadius.cardShape)
+                    .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable { showPrivacySheet = true }
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Default.People,
-                        contentDescription = null,
-                        tint = tokens.primaryAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(tokens.primaryAccent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.People,
+                            contentDescription = null,
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Saved Contacts Audience",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.primaryText
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            ZeroTraceStatusChip(text = "$savedContactsCount SAVED")
+                        }
                         Text(
-                            text = "Status Privacy • Saved Contacts ($savedContactsCount)",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.primaryText
-                        )
-                        Text(
-                            text = "Only saved contacts receive & view updates • Tap for privacy settings",
+                            text = "Auto-expires in 24h • Hidden from unsaved IDs",
                             fontSize = 11.sp,
                             color = tokens.secondaryText
                         )
@@ -619,7 +642,12 @@ fun StatusTabContent(
         // Optimization banner
         item(key = "status_optimizing_banner") {
             AnimatedVisibility(visible = isOptimizingMedia) {
-                GlassCard(shape = RoundedCornerShape(14.dp)) {
+                GlassCard(
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -642,159 +670,158 @@ fun StatusTabContent(
             }
         }
 
-        // My Status Card
-        item(key = "my_status_card") {
-            GlassCard(
-                shape = ZeroTraceRadius.elevatedCardShape,
-                elevated = true
+        // Story-Style Horizontal Carousel
+        item(key = "story_carousel_header") {
+            ZeroTraceSectionTag(
+                label = "Story Reel",
+                trailing = if (contactGroups.isEmpty()) "24h Ephemeral" else "${recentGroups.size} unseen • ${contactGroups.size} contacts",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+            )
+        }
+
+        item(key = "story_carousel") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                item(key = "my_story_tile") {
+                    MyStoryTile(
+                        myName = myName,
+                        myAvatarSeed = myAvatarSeed,
+                        myAvatarPhotoPath = myAvatarPhotoPath,
+                        myStatuses = myStatuses,
+                        context = context,
+                        onOpenViewer = {
+                            if (myStatuses.isNotEmpty()) {
+                                activeViewerGroup = StatusGroup(
+                                    ownerId = myUserId,
+                                    ownerName = myName,
+                                    ownerAvatarSeed = myAvatarSeed,
+                                    items = myStatuses,
+                                    hasUnviewed = false,
+                                    latestTimestamp = myStatuses.last().timestamp
+                                )
+                            } else {
+                                showCreatorSheet = true
+                            }
+                        },
+                        onAddStatus = { showCreatorSheet = true }
+                    )
+                }
+
+                items(contactGroups, key = { "story_tile_${it.ownerId}" }) { group ->
+                    ContactStoryTile(
+                        group = group,
+                        context = context,
+                        onClick = { activeViewerGroup = group }
+                    )
+                }
+            }
+        }
+
+        // Quick Story Compose Strip
+        item(key = "quick_compose_strip") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickStoryActionPill(
+                    icon = Icons.Default.Edit,
+                    label = "Text",
+                    accent = tokens.primaryAccent,
+                    onClick = { showTextComposer = true },
+                    modifier = Modifier.weight(1f)
+                )
+                QuickStoryActionPill(
+                    icon = Icons.Default.PhotoCamera,
+                    label = "Camera",
+                    accent = tokens.secondaryAccent,
+                    onClick = { launchCamera(isVideo = false) },
+                    modifier = Modifier.weight(1f)
+                )
+                QuickStoryActionPill(
+                    icon = Icons.Default.Image,
+                    label = "Gallery",
+                    accent = tokens.tertiaryAccent,
+                    onClick = { launchGallery(isVideo = false) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // My Active Updates Management Section (if user posted any)
+        if (myStatuses.isNotEmpty()) {
+            item(key = "my_active_hdr") {
+                ZeroTraceSectionTag(
+                    label = "My Active Updates",
+                    trailing = "${myStatuses.size} active",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                )
+            }
+            items(myStatuses, key = { "my_item_${it.id}" }) { item ->
+                GlassCard(
+                    shape = ZeroTraceRadius.cardShape,
+                    elevated = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .clip(ZeroTraceRadius.cardShape)
+                        .clickable {
+                            activeViewerGroup = StatusGroup(
+                                ownerId = myUserId,
+                                ownerName = myName,
+                                ownerAvatarSeed = myAvatarSeed,
+                                items = myStatuses,
+                                hasUnviewed = false,
+                                latestTimestamp = myStatuses.last().timestamp
+                            )
+                        }
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                if (myStatuses.isNotEmpty()) {
-                                    activeViewerGroup = StatusGroup(
-                                        ownerId = myUserId,
-                                        ownerName = myName,
-                                        ownerAvatarSeed = myAvatarSeed,
-                                        items = myStatuses,
-                                        hasUnviewed = false,
-                                        latestTimestamp = myStatuses.last().timestamp
-                                    )
-                                } else {
-                                    showCreatorSheet = true
-                                }
-                            }
-                            .padding(4.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .then(
-                                        if (myStatuses.isNotEmpty()) {
-                                            Modifier
-                                                .emeraldGlow(tokens.primaryAccent, alpha = 0.2f)
-                                                .clip(CircleShape)
-                                                .border(2.5.dp, tokens.primaryAccent, CircleShape)
-                                        } else {
-                                            Modifier.clip(CircleShape)
-                                        }
-                                    )
-                                    .padding(3.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AvatarView(
-                                    name = myName,
-                                    seed = myAvatarSeed,
-                                    size = 50.dp,
-                                    showOnlineBadge = false,
-                                    photoPath = myAvatarPhotoPath
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.primaryAccent)
-                                    .border(2.dp, tokens.surface, CircleShape)
-                                    .clickable { showCreatorSheet = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = "Add Status",
-                                    tint = Color(0xFF02281F),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.width(14.dp))
-
+                        StatusMiniPreview(item = item, context = context)
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "My Status",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.primaryText
-                            )
-                            Text(
-                                text = if (myStatuses.isEmpty()) {
-                                    "Tap to add text, photo, or video status"
-                                } else {
-                                    "${myStatuses.size} active • ${formatRelativeTime(myStatuses.last().timestamp)}"
+                                text = when (item.mediaType) {
+                                    StatusMediaType.TEXT -> item.textContent
+                                    StatusMediaType.IMAGE -> item.caption.ifBlank { "Photo story" }
+                                    StatusMediaType.VIDEO -> item.caption.ifBlank { "Video story" }
                                 },
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${formatRelativeTime(item.timestamp)} • ${formatRemainingExpiry(item.expiresAt)}",
+                                style = ZeroTraceNumericStyle,
+                                fontSize = 11.5.sp,
                                 color = tokens.secondaryText
                             )
                         }
-
-                        IconButton(onClick = { showTextComposer = true }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Text Status", tint = tokens.primaryAccent)
-                        }
-                        IconButton(onClick = { launchCamera(isVideo = false) }) {
-                            Icon(Icons.Default.PhotoCamera, contentDescription = "Camera Status", tint = tokens.primaryAccent)
-                        }
-                    }
-
-                    if (myStatuses.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = tokens.divider)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        myStatuses.forEach { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        activeViewerGroup = StatusGroup(
-                                            ownerId = myUserId,
-                                            ownerName = myName,
-                                            ownerAvatarSeed = myAvatarSeed,
-                                            items = myStatuses,
-                                            hasUnviewed = false,
-                                            latestTimestamp = myStatuses.last().timestamp
-                                        )
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                StatusMiniPreview(item = item, context = context)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = when (item.mediaType) {
-                                            StatusMediaType.TEXT -> item.textContent
-                                            StatusMediaType.IMAGE -> item.caption.ifBlank { "Photo status" }
-                                            StatusMediaType.VIDEO -> item.caption.ifBlank { "Video status" }
-                                        },
-                                        fontSize = 13.sp,
-                                        color = tokens.primaryText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${formatRelativeTime(item.timestamp)} • ${formatRemainingExpiry(item.expiresAt)}",
-                                        fontSize = 11.sp,
-                                        color = tokens.secondaryText
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteMyStatus(item.id) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = "Delete Status",
-                                        tint = tokens.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                        IconButton(
+                            onClick = { onDeleteMyStatus(item.id) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Status",
+                                tint = tokens.error,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -803,12 +830,12 @@ fun StatusTabContent(
 
         if (recentGroups.isNotEmpty()) {
             item(key = "recent_header") {
-                Text(
-                    text = "Recent Updates",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.primaryAccent,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                ZeroTraceSectionTag(
+                    label = "Recent Updates",
+                    trailing = "${recentGroups.size} unseen",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
                 )
             }
             items(recentGroups, key = { "recent_${it.ownerId}" }) { group ->
@@ -822,12 +849,12 @@ fun StatusTabContent(
 
         if (viewedGroups.isNotEmpty()) {
             item(key = "viewed_header") {
-                Text(
-                    text = "Viewed Updates",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.secondaryText,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                ZeroTraceSectionTag(
+                    label = "Viewed Updates",
+                    trailing = "${viewedGroups.size}",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
                 )
             }
             items(viewedGroups, key = { "viewed_${it.ownerId}" }) { group ->
@@ -841,36 +868,346 @@ fun StatusTabContent(
 
         if (recentGroups.isEmpty() && viewedGroups.isEmpty()) {
             item(key = "empty_contact_statuses") {
-                GlassCard(shape = ZeroTraceRadius.cardShape) {
+                GlassCard(
+                    shape = ZeroTraceRadius.elevatedCardShape,
+                    elevated = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            Icons.Default.People,
-                            contentDescription = null,
-                            tint = tokens.primaryAccent.copy(alpha = 0.7f),
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(tokens.primaryAccent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.People,
+                                contentDescription = null,
+                                tint = tokens.primaryAccent,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "No status updates from saved contacts",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = tokens.primaryText
+                            text = "No status stories from saved contacts",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = tokens.primaryText,
+                            textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "When friends in your saved contacts share a 24h status, it appears here automatically.",
+                            text = "When saved contacts publish a 24-hour text, photo, or video story, it appears in your Story Reel above.",
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
+                            lineHeight = 17.sp,
                             color = tokens.secondaryText
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MyStoryTile(
+    myName: String,
+    myAvatarSeed: String,
+    myAvatarPhotoPath: String?,
+    myStatuses: List<StatusItem>,
+    context: Context,
+    onOpenViewer: () -> Unit,
+    onAddStatus: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    val latest = myStatuses.lastOrNull()
+    val hasActive = latest != null
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = tokens.surface,
+        border = BorderStroke(
+            width = if (hasActive) 1.5.dp else 0.9.dp,
+            brush = if (hasActive) tokens.accentGradient else Brush.linearGradient(listOf(tokens.divider, tokens.divider))
+        ),
+        modifier = Modifier
+            .width(104.dp)
+            .height(148.dp)
+            .then(if (hasActive) Modifier.blueGlow(tokens.primaryAccent, alpha = 0.16f) else Modifier)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onOpenViewer)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (latest != null) {
+                StoryCardBackdrop(item = latest, context = context)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(tokens.elevatedSurface.copy(alpha = 0.72f), tokens.surface)
+                            )
+                        )
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                        )
+                    )
+            )
+
+            // Top-left avatar + Top-right "+" quick add button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                AvatarView(
+                    name = myName,
+                    seed = myAvatarSeed,
+                    size = 34.dp,
+                    showOnlineBadge = false,
+                    accentRing = hasActive,
+                    photoPath = myAvatarPhotoPath
+                )
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(tokens.accentGradient)
+                        .clickable(onClick = onAddStatus),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "Add Status",
+                        tint = tokens.onAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "My Status",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1
+                )
+                Text(
+                    text = if (hasActive) "${myStatuses.size} active" else "Tap to post",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.primaryAccent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactStoryTile(
+    group: StatusGroup,
+    context: Context,
+    onClick: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    val latest = group.items.last()
+    val borderBrush = if (group.hasUnviewed) {
+        tokens.accentGradient
+    } else {
+        Brush.linearGradient(listOf(tokens.divider, tokens.divider))
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = tokens.surface,
+        border = BorderStroke(if (group.hasUnviewed) 1.8.dp else 0.9.dp, borderBrush),
+        modifier = Modifier
+            .width(104.dp)
+            .height(148.dp)
+            .then(if (group.hasUnviewed) Modifier.blueGlow(tokens.primaryAccent, alpha = 0.18f) else Modifier)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            StoryCardBackdrop(item = latest, context = context)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.18f), Color.Black.copy(alpha = 0.72f))
+                        )
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                AvatarView(
+                    name = group.ownerName,
+                    seed = group.ownerAvatarSeed,
+                    size = 34.dp,
+                    showOnlineBadge = false,
+                    accentRing = group.hasUnviewed
+                )
+                if (group.items.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.25f))
+                    ) {
+                        Text(
+                            text = "${group.items.size}",
+                            style = ZeroTraceNumericStyle,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (group.hasUnviewed) tokens.primaryAccent else Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = group.ownerName,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatRelativeTime(group.latestTimestamp),
+                    style = ZeroTraceNumericStyle,
+                    fontSize = 10.sp,
+                    color = if (group.hasUnviewed) tokens.primaryAccent else Color.White.copy(alpha = 0.75f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryCardBackdrop(
+    item: StatusItem,
+    context: Context
+) {
+    when (item.mediaType) {
+        StatusMediaType.TEXT -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(parseHexColor(item.backgroundColorHex))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = item.textContent,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        StatusMediaType.IMAGE, StatusMediaType.VIDEO -> {
+            val isVideo = item.mediaType == StatusMediaType.VIDEO
+            val thumb by produceState<Bitmap?>(initialValue = null, key1 = item.mediaLocalPath) {
+                value = LocalMediaManager.loadPreviewBitmap(context, item.mediaLocalPath, isVideo = isVideo)
+            }
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(LocalZeroTraceTokens.current.elevatedSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isVideo) Icons.Default.Videocam else Icons.Default.Image,
+                        contentDescription = null,
+                        tint = LocalZeroTraceTokens.current.primaryAccent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStoryActionPill(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalZeroTraceTokens.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = tokens.surface.copy(alpha = 0.88f),
+        border = BorderStroke(0.75.dp, tokens.divider),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.primaryText
+            )
         }
     }
 }
@@ -925,8 +1262,8 @@ private fun StatusMiniPreview(
         StatusMediaType.TEXT -> {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(parseHexColor(item.backgroundColorHex)),
                 contentAlignment = Alignment.Center
             ) {
@@ -946,8 +1283,8 @@ private fun StatusMiniPreview(
             }
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(tokens.elevatedSurface),
                 contentAlignment = Alignment.Center
             ) {
@@ -989,7 +1326,6 @@ private fun StatusGroupRow(
     onClick: () -> Unit
 ) {
     val tokens = LocalZeroTraceTokens.current
-    val ringColor = if (group.hasUnviewed) tokens.primaryAccent else tokens.divider
     val latest = group.items.last()
     val summary = when (latest.mediaType) {
         StatusMediaType.TEXT -> latest.textContent
@@ -1002,6 +1338,7 @@ private fun StatusGroupRow(
         selected = group.hasUnviewed,
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 14.dp)
             .clip(ZeroTraceRadius.cardShape)
             .clickable(onClick = onClick)
     ) {
@@ -1011,31 +1348,30 @@ private fun StatusGroupRow(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .border(2.5.dp, ringColor, CircleShape)
-                    .padding(3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                AvatarView(
-                    name = group.ownerName,
-                    seed = group.ownerAvatarSeed,
-                    size = 48.dp,
-                    showOnlineBadge = false
-                )
-            }
+            AvatarView(
+                name = group.ownerName,
+                seed = group.ownerAvatarSeed,
+                size = 50.dp,
+                showOnlineBadge = false,
+                accentRing = group.hasUnviewed
+            )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = group.ownerName,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = tokens.primaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = group.ownerName,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (group.hasUnviewed) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        ZeroTraceStatusChip(text = "NEW")
+                    }
+                }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = "${group.items.size} update${if (group.items.size > 1) "s" else ""} • $summary",
@@ -1047,6 +1383,7 @@ private fun StatusGroupRow(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = formatRelativeTime(group.latestTimestamp),
+                    style = ZeroTraceNumericStyle,
                     fontSize = 11.sp,
                     color = if (group.hasUnviewed) tokens.primaryAccent else tokens.secondaryText
                 )
@@ -1067,11 +1404,12 @@ private fun StatusCreatorOptionRow(
 ) {
     val tokens = LocalZeroTraceTokens.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = accent.copy(alpha = 0.11f),
+        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.25f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1083,7 +1421,7 @@ private fun StatusCreatorOptionRow(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(accent),
                 contentAlignment = Alignment.Center
             ) {
@@ -1131,7 +1469,7 @@ private fun TextStatusComposerDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "New Text Status",
+                            text = "New Text Story",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
@@ -1149,7 +1487,7 @@ private fun TextStatusComposerDialog(
                             containerColor = Color.White,
                             contentColor = bgColor
                         ),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Text("Post", fontWeight = FontWeight.Bold)
                     }
@@ -1267,7 +1605,7 @@ private fun MediaStatusCaptionDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isVideo) "Video Status" else "Photo Status",
+                            text = if (isVideo) "Video Story" else "Photo Story",
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -1281,9 +1619,9 @@ private fun MediaStatusCaptionDialog(
                         onClick = { onPost(caption.trim()) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tokens.primaryAccent,
-                            contentColor = Color(0xFF02281F)
+                            contentColor = tokens.onAccent
                         ),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Text("Post", fontWeight = FontWeight.Bold)
                     }
@@ -1344,7 +1682,7 @@ private fun MediaStatusCaptionDialog(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White
                     ),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -1588,8 +1926,12 @@ private fun StatusViewerDialog(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.34f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1604,7 +1946,7 @@ private fun StatusViewerDialog(
                             LinearProgressIndicator(
                                 progress = { frac },
                                 color = tokens.primaryAccent,
-                                trackColor = Color.White.copy(alpha = 0.35f),
+                                trackColor = Color.White.copy(alpha = 0.30f),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(3.dp)
@@ -1618,7 +1960,8 @@ private fun StatusViewerDialog(
                             name = group.ownerName,
                             seed = group.ownerAvatarSeed,
                             size = 36.dp,
-                            showOnlineBadge = false
+                            showOnlineBadge = false,
+                            accentRing = true
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -1650,8 +1993,12 @@ private fun StatusViewerDialog(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                            )
+                        )
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
                 ) {
                     if (currentItem.mediaType != StatusMediaType.TEXT && currentItem.caption.isNotBlank()) {
                         Text(
@@ -1674,13 +2021,13 @@ private fun StatusViewerDialog(
                                 onValueChange = { replyText = it },
                                 placeholder = {
                                     Text(
-                                        text = "Reply to ${group.ownerName}'s status...",
+                                        text = "Reply to ${group.ownerName}'s story...",
                                         color = Color.White.copy(alpha = 0.7f),
                                         fontSize = 13.sp
                                     )
                                 },
                                 singleLine = true,
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(22.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = tokens.primaryAccent,
                                     unfocusedBorderColor = Color.White.copy(alpha = 0.45f),
@@ -1701,13 +2048,13 @@ private fun StatusViewerDialog(
                                 },
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(CircleShape)
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(if (replyText.isNotBlank()) tokens.primaryAccent else Color.White.copy(alpha = 0.25f))
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Reply",
-                                    tint = if (replyText.isNotBlank()) Color(0xFF02281F) else Color.White,
+                                    tint = if (replyText.isNotBlank()) tokens.onAccent else Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -1720,7 +2067,7 @@ private fun StatusViewerDialog(
 }
 
 private fun parseHexColor(hex: String): Color =
-    runCatching { Color(hex.toColorInt()) }.getOrElse { Color(0xFF0D735D) }
+    runCatching { Color(hex.toColorInt()) }.getOrElse { Color(0xFF0B2038) }
 
 private fun formatRelativeTime(timestamp: Long): String {
     val diffSec = ((System.currentTimeMillis() - timestamp) / 1000L).coerceAtLeast(0L)

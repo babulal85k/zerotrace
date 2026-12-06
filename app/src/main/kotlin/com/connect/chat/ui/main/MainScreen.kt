@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,9 +24,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,16 +43,14 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,7 +58,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -64,8 +65,6 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,9 +101,11 @@ import com.connect.chat.Profile
 import com.connect.chat.StorageManagement
 import com.connect.chat.VideoCall
 import com.connect.chat.data.firebase.AuthState
+import com.connect.chat.data.firebase.ContactPresence
 import com.connect.chat.data.firebase.LiveTextDraft
 import com.connect.chat.data.local.models.CallDirection
 import com.connect.chat.data.local.models.CallType
+import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
@@ -118,21 +119,29 @@ import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
 import com.connect.chat.ui.components.EmptyChatsState
 import com.connect.chat.ui.components.ZeroTraceBottomNav
+import com.connect.chat.ui.components.ZeroTraceBrandMark
 import com.connect.chat.ui.components.ZeroTraceFab
+import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.settings.SettingsTabContent
 import com.connect.chat.ui.status.StatusTabContent
 import com.connect.chat.ui.theme.ConnectAmbientBackground
-import com.connect.chat.ui.theme.ConnectCheckmarkBlue
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalReduceMotion
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.glassHeaderColor
 import com.connect.chat.ui.vault.VaultTabContent
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class ChatListFilter(val label: String) {
+    ALL("All"),
+    UNREAD("Unread"),
+    PINNED("Pinned"),
+    ARCHIVED("Archived")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,6 +166,7 @@ fun MainScreen(
     val contacts by repository.getContactsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val statuses by repository.getStatusesFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val incomingLiveDrafts by relayManager.incomingLiveDrafts.collectAsStateWithLifecycle()
+    val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
     val authState by authManager.authState.collectAsStateWithLifecycle()
     val hasPinSet by appLockManager.hasPinSet.collectAsStateWithLifecycle()
     val isAppLockEnabled by appLockManager.isAppLockEnabled.collectAsStateWithLifecycle()
@@ -174,6 +184,13 @@ fun MainScreen(
             onRequestedTabConsumed()
         }
     }
+
+    LaunchedEffect(contacts, authState) {
+        if (authState is AuthState.Authenticated) {
+            relayManager.observeContactsPresence(contacts)
+        }
+    }
+
     var openStatusCreatorTrigger by remember { mutableIntStateOf(0) }
     var showNewChatSheet by remember { mutableStateOf(false) }
     var sheetInitialMode by remember { mutableStateOf(NewChatSheetMode.FIND_PEOPLE) }
@@ -182,13 +199,19 @@ fun MainScreen(
     var contactPendingDelete by remember { mutableStateOf<Conversation?>(null) }
     var chatPendingUnlockOpen by remember { mutableStateOf<Conversation?>(null) }
     var chatPendingToggleLock by remember { mutableStateOf<Conversation?>(null) }
-    var showArchivedChats by remember { mutableStateOf(false) }
     var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var permissionMissingMessage by remember { mutableStateOf<String?>(null) }
     var deleteAccountError by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
     val authedUser = authState as? AuthState.Authenticated
+
+    // Strictly real Firebase RTDB presence only (demo contacts are never added to contactPresence)
+    val realOnlineContacts = remember(contacts, contactPresence) {
+        contacts.filter { contact ->
+            contact.isSaved && !contact.isBlocked && (contactPresence[contact.id]?.isOnline == true)
+        }
+    }
 
     val callPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -232,7 +255,7 @@ fun MainScreen(
                         permissionMissingMessage = null
                         PermissionUtils.openAppSettings(context)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = Color(0xFF02281F))
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primaryAccent, contentColor = tokens.onAccent)
                 ) {
                     Text("Open Settings", fontWeight = FontWeight.Bold)
                 }
@@ -290,7 +313,6 @@ fun MainScreen(
         )
     }
 
-    // Long-press contextual menu bottom sheet
     selectedChatForMenu?.let { conv ->
         ModalBottomSheet(
             onDismissRequest = { selectedChatForMenu = null },
@@ -478,97 +500,13 @@ fun MainScreen(
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
-                TopAppBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(
-                                        Brush.linearGradient(listOf(tokens.primaryAccent, tokens.secondaryAccent))
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Shield,
-                                    contentDescription = null,
-                                    tint = Color(0xFF02281F),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "ZeroTrace",
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.primaryText
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = tokens.primaryAccent.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(0.6.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onNavigate(DevicePrivacyInfo) }
-                                    .semantics { contentDescription = "Device-Only Privacy Architecture Details" }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = tokens.primaryAccent,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Device-Only",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = tokens.primaryAccent
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = { onNavigate(GlobalSearch) },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = "Global Search",
-                                tint = tokens.primaryText
-                            )
-                        }
-                        if (authedUser != null) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 10.dp)
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onNavigate(Profile) }
-                                    .semantics { contentDescription = "Open Profile" },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AvatarView(
-                                    name = authedUser.displayName,
-                                    seed = authedUser.avatarSeed,
-                                    size = 34.dp,
-                                    isOnline = shareOnlineStatus,
-                                    photoPath = authedUser.avatarPhotoPath
-                                )
-                            }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = glassHeaderColor(tokens.isDark)
-                    )
+                ZeroTraceHudHeader(
+                    selectedTabIndex = selectedTabIndex,
+                    authedUser = authedUser,
+                    shareOnlineStatus = shareOnlineStatus,
+                    onOpenPrivacyInfo = { onNavigate(DevicePrivacyInfo) },
+                    onOpenSearch = { onNavigate(GlobalSearch) },
+                    onOpenProfile = { onNavigate(Profile) }
                 )
             },
             bottomBar = {
@@ -627,9 +565,16 @@ fun MainScreen(
                     when (tabIndex) {
                         0 -> ChatsTabContent(
                             conversations = conversations,
+                            onlineContacts = realOnlineContacts,
+                            contactPresence = contactPresence,
                             incomingLiveDrafts = incomingLiveDrafts,
-                            showArchived = showArchivedChats,
-                            onToggleArchived = { showArchivedChats = !showArchivedChats },
+                            onSearchClick = { onNavigate(GlobalSearch) },
+                            onOnlineContactClick = { contact ->
+                                scope.launch {
+                                    val convId = repository.startOrGetConversation(contact.copy(isSaved = true))
+                                    onNavigate(ChatDetail(convId, contact.id, contact.name))
+                                }
+                            },
                             onConversationClick = { conv ->
                                 if (conv.isLocked) {
                                     chatPendingUnlockOpen = conv
@@ -792,6 +737,141 @@ fun MainScreen(
 }
 
 @Composable
+private fun ZeroTraceHudHeader(
+    selectedTabIndex: Int,
+    authedUser: AuthState.Authenticated?,
+    shareOnlineStatus: Boolean,
+    onOpenPrivacyInfo: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenProfile: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    val subtitle = when (selectedTabIndex) {
+        0 -> "LOCAL SQLITE • EPHEMERAL RELAY"
+        1 -> "24H SAVED-CONTACTS STORIES"
+        2 -> "ENCRYPTED WEBRTC CALL LOGS"
+        3 -> "AES-256-GCM HARDWARE VAULT"
+        else -> "PRIVACY & SECURITY CONSOLE"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        if (tokens.isDark) tokens.secondaryBg.copy(alpha = 0.96f) else tokens.surface.copy(alpha = 0.96f),
+                        Color.Transparent
+                    )
+                )
+            )
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ZeroTraceBrandMark(size = 36.dp)
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "ZeroTrace",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.4).sp,
+                        color = tokens.primaryText
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        color = tokens.primaryAccent.copy(alpha = 0.13f),
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(0.6.dp, tokens.primaryAccent.copy(alpha = 0.40f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onOpenPrivacyInfo)
+                            .semantics { contentDescription = "Device-Only Privacy Architecture Details" }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = tokens.primaryAccent,
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Device-Only",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.primaryAccent
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.9.sp,
+                    color = tokens.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (selectedTabIndex != 0) {
+                Surface(
+                    shape = RoundedCornerShape(13.dp),
+                    color = tokens.surface.copy(alpha = 0.92f),
+                    border = BorderStroke(0.75.dp, tokens.divider),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .clickable(onClick = onOpenSearch)
+                        .semantics { contentDescription = "Global Search" }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "Global Search",
+                            tint = tokens.primaryText,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+
+            if (authedUser != null) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenProfile)
+                        .semantics { contentDescription = "Open Profile" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AvatarView(
+                        name = authedUser.displayName,
+                        seed = authedUser.avatarSeed,
+                        size = 38.dp,
+                        isOnline = shareOnlineStatus,
+                        accentRing = true,
+                        photoPath = authedUser.avatarPhotoPath
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatActionSheetItem(
     icon: ImageVector,
     label: String,
@@ -821,9 +901,11 @@ private fun ChatActionSheetItem(
 @Composable
 fun ChatsTabContent(
     conversations: List<Conversation>,
+    onlineContacts: List<Contact> = emptyList(),
+    contactPresence: Map<String, ContactPresence> = emptyMap(),
     incomingLiveDrafts: Map<String, LiveTextDraft> = emptyMap(),
-    showArchived: Boolean = false,
-    onToggleArchived: () -> Unit = {},
+    onSearchClick: () -> Unit = {},
+    onOnlineContactClick: (Contact) -> Unit = {},
     onConversationClick: (Conversation) -> Unit,
     onConversationLongClick: (Conversation) -> Unit = {},
     onSwipePin: (Conversation) -> Unit = {},
@@ -832,85 +914,233 @@ fun ChatsTabContent(
     onFindPeople: () -> Unit = {}
 ) {
     val tokens = LocalZeroTraceTokens.current
-    val archivedConvs = remember(conversations) { conversations.filter { it.isArchived } }
-    val activeConvs = remember(conversations) { conversations.filter { !it.isArchived } }
+    var activeFilter by rememberSaveable { mutableStateOf(ChatListFilter.ALL) }
 
-    if (conversations.isEmpty()) {
-        EmptyChatsState(
-            onStartConversation = onStartConversation,
-            onFindPeople = onFindPeople
-        )
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp)
-        ) {
-            if (archivedConvs.isNotEmpty()) {
-                item(key = "archived_header") {
-                    Row(
+    val archivedCount = remember(conversations) { conversations.count { it.isArchived } }
+    val unreadCount = remember(conversations) { conversations.count { !it.isArchived && it.unreadCount > 0 } }
+    val pinnedCount = remember(conversations) { conversations.count { !it.isArchived && it.isPinned } }
+
+    val displayedConversations = remember(conversations, activeFilter) {
+        when (activeFilter) {
+            ChatListFilter.ALL -> conversations.filter { !it.isArchived }
+            ChatListFilter.UNREAD -> conversations.filter { !it.isArchived && it.unreadCount > 0 }
+            ChatListFilter.PINNED -> conversations.filter { !it.isArchived && it.isPinned }
+            ChatListFilter.ARCHIVED -> conversations.filter { it.isArchived }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 2.dp, bottom = 108.dp)
+    ) {
+        // Modern Search Bar
+        item(key = "chats_search_bar") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = tokens.surface.copy(alpha = 0.88f),
+                border = BorderStroke(0.85.dp, tokens.divider.copy(alpha = 0.9f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onSearchClick)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = tokens.primaryAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Search chats, @usernames, or messages...",
+                        fontSize = 13.5.sp,
+                        color = tokens.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = tokens.primaryAccent.copy(alpha = 0.14f),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onToggleArchived)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onFindPeople)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(tokens.primaryAccent.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                Icons.Default.Archive,
-                                contentDescription = "Archived",
+                                Icons.Default.PersonSearch,
+                                contentDescription = "Find People",
                                 tint = tokens.primaryAccent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Find",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.primaryAccent
                             )
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = "Archived (${archivedConvs.size})",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.primaryText,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            imageVector = if (showArchived) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = null,
-                            tint = tokens.secondaryText
-                        )
                     }
-                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
                 }
+            }
+        }
 
-                if (showArchived) {
-                    items(archivedConvs, key = { "arch_${it.id}" }) { conv ->
-                        SwipeableConversationRow(
-                            conv = conv,
-                            liveDraft = incomingLiveDrafts[conv.contactId],
-                            onClick = { onConversationClick(conv) },
-                            onLongClick = { onConversationLongClick(conv) },
-                            onSwipePin = { onSwipePin(conv) },
-                            onSwipeMute = { onSwipeMute(conv) }
-                        )
+        // Real-time Online Contacts Rail — ONLY rendered when real presence data confirms contacts are online
+        if (onlineContacts.isNotEmpty()) {
+            item(key = "online_contacts_strip") {
+                Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                    ZeroTraceSectionTag(
+                        label = "Active Now",
+                        trailing = "${onlineContacts.size} online",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(onlineContacts, key = { "online_${it.id}" }) { contact ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOnlineContactClick(contact) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                AvatarView(
+                                    name = contact.name,
+                                    seed = contact.avatarSeed,
+                                    size = 50.dp,
+                                    isOnline = true,
+                                    accentRing = true
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = contact.name.substringBefore(" "),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
-                    item(key = "archived_footer") {
-                        HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+            }
+        }
+
+        if (conversations.isEmpty()) {
+            item(key = "empty_chats") {
+                EmptyChatsState(
+                    onStartConversation = onStartConversation,
+                    onFindPeople = onFindPeople,
+                    modifier = Modifier.padding(top = 16.dp)
+                )
+            }
+        } else {
+            // Segmented Filter Rail
+            item(key = "chats_filter_rail") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val filters = listOf(
+                        ChatListFilter.ALL to null,
+                        ChatListFilter.UNREAD to unreadCount.takeIf { it > 0 },
+                        ChatListFilter.PINNED to pinnedCount.takeIf { it > 0 },
+                        ChatListFilter.ARCHIVED to archivedCount.takeIf { it > 0 }
+                    )
+                    filters.forEach { (filter, badge) ->
+                        if (filter != ChatListFilter.ARCHIVED || archivedCount > 0) {
+                            val selected = activeFilter == filter
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) tokens.primaryAccent else tokens.surface.copy(alpha = 0.72f),
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (selected) tokens.primaryAccent else tokens.divider
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { activeFilter = filter }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (badge != null) "${filter.label} ($badge)" else filter.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) tokens.onAccent else tokens.secondaryText
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            items(activeConvs, key = { it.id }) { conv ->
-                SwipeableConversationRow(
-                    conv = conv,
-                    liveDraft = incomingLiveDrafts[conv.contactId],
-                    onClick = { onConversationClick(conv) },
-                    onLongClick = { onConversationLongClick(conv) },
-                    onSwipePin = { onSwipePin(conv) },
-                    onSwipeMute = { onSwipeMute(conv) }
-                )
+            if (displayedConversations.isEmpty()) {
+                item(key = "filtered_empty") {
+                    GlassCard(
+                        shape = ZeroTraceRadius.cardShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "No ${activeFilter.label.lowercase()} conversations",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.primaryText
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Switch filters above to view all local chats.",
+                                fontSize = 12.sp,
+                                color = tokens.secondaryText
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(displayedConversations, key = { it.id }) { conv ->
+                    val realOnline = contactPresence[conv.contactId]?.isOnline ?: false
+                    SwipeableConversationRow(
+                        conv = conv,
+                        isOnline = realOnline,
+                        liveDraft = incomingLiveDrafts[conv.contactId],
+                        onClick = { onConversationClick(conv) },
+                        onLongClick = { onConversationLongClick(conv) },
+                        onSwipePin = { onSwipePin(conv) },
+                        onSwipeMute = { onSwipeMute(conv) }
+                    )
+                }
             }
         }
     }
@@ -920,6 +1150,7 @@ fun ChatsTabContent(
 @Composable
 private fun SwipeableConversationRow(
     conv: Conversation,
+    isOnline: Boolean,
     liveDraft: LiveTextDraft?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -948,14 +1179,14 @@ private fun SwipeableConversationRow(
         backgroundContent = {
             val direction = dismissState.dismissDirection
             val bgColor = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> tokens.primaryAccent.copy(alpha = 0.22f)
-                SwipeToDismissBoxValue.EndToStart -> tokens.warning.copy(alpha = 0.22f)
+                SwipeToDismissBoxValue.StartToEnd -> tokens.primaryAccent.copy(alpha = 0.20f)
+                SwipeToDismissBoxValue.EndToStart -> tokens.warning.copy(alpha = 0.20f)
                 SwipeToDismissBoxValue.Settled -> Color.Transparent
             }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(horizontal = 14.dp, vertical = 5.dp)
                     .clip(RoundedCornerShape(ZeroTraceRadius.lg))
                     .background(bgColor)
                     .padding(horizontal = 20.dp),
@@ -987,6 +1218,7 @@ private fun SwipeableConversationRow(
     ) {
         ConversationRowItem(
             conv = conv,
+            isOnline = isOnline,
             liveDraft = liveDraft,
             onClick = onClick,
             onLongClick = onLongClick
@@ -998,6 +1230,7 @@ private fun SwipeableConversationRow(
 @Composable
 fun ConversationRowItem(
     conv: Conversation,
+    isOnline: Boolean = false,
     liveDraft: LiveTextDraft? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
@@ -1005,13 +1238,15 @@ fun ConversationRowItem(
     val tokens = LocalZeroTraceTokens.current
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     val formattedTime = timeFormatter.format(Date(conv.lastMessageTimestamp))
+    val isHighlighted = conv.unreadCount > 0 || conv.isPinned
 
     GlassCard(
         shape = RoundedCornerShape(ZeroTraceRadius.lg),
-        selected = conv.unreadCount > 0 || conv.isPinned,
+        elevated = conv.unreadCount > 0,
+        selected = isHighlighted,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 14.dp, vertical = 5.dp)
             .clip(RoundedCornerShape(ZeroTraceRadius.lg))
             .combinedClickable(
                 onClick = onClick,
@@ -1021,37 +1256,52 @@ fun ConversationRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(start = if (conv.isPinned) 0.dp else 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (conv.isPinned) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 6.dp, end = 8.dp)
+                        .width(3.dp)
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .background(tokens.primaryAccent)
+                )
+            }
+
             AvatarView(
                 name = conv.contactName,
                 seed = conv.contactId,
                 size = 52.dp,
-                isOnline = conv.isOnline
+                isOnline = isOnline,
+                accentRing = conv.unreadCount > 0
             )
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = conv.contactName,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.5.sp,
+                        fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
                         color = tokens.primaryText,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = formattedTime,
-                        fontSize = 12.sp,
+                        style = ZeroTraceNumericStyle,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.Medium,
                         color = if (conv.unreadCount > 0) tokens.primaryAccent else tokens.secondaryText
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!conv.isLocked && liveDraft != null) {
@@ -1072,7 +1322,7 @@ fun ConversationRowItem(
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             MessageStatus.READ -> {
-                                Icon(Icons.Default.DoneAll, contentDescription = "Read", tint = ConnectCheckmarkBlue, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.DoneAll, contentDescription = "Read", tint = tokens.secondaryAccent, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                         }
@@ -1087,8 +1337,12 @@ fun ConversationRowItem(
                             liveDraft != null -> "Live: ${liveDraft.text}"
                             else -> conv.lastMessage
                         },
-                        fontSize = 14.sp,
-                        color = if (!conv.isLocked && liveDraft != null) tokens.primaryAccent else tokens.secondaryText,
+                        fontSize = 13.5.sp,
+                        color = when {
+                            !conv.isLocked && liveDraft != null -> tokens.primaryAccent
+                            conv.unreadCount > 0 -> tokens.primaryText.copy(alpha = 0.92f)
+                            else -> tokens.secondaryText
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -1100,7 +1354,7 @@ fun ConversationRowItem(
                             Icons.AutoMirrored.Filled.VolumeOff,
                             contentDescription = "Muted",
                             tint = tokens.secondaryText,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
 
@@ -1110,37 +1364,42 @@ fun ConversationRowItem(
                             Icons.Default.PushPin,
                             contentDescription = "Pinned",
                             tint = tokens.primaryAccent,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
 
                     if (conv.unreadCount > 0) {
-                        Spacer(modifier = Modifier.width(7.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(tokens.primaryAccent),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.primaryAccent)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (conv.unreadCount > 99) "99" else conv.unreadCount.toString(),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF02281F)
+                                text = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString(),
+                                style = ZeroTraceNumericStyle,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = tokens.onAccent
                             )
                         }
                     }
 
-                    IconButton(
-                        onClick = onLongClick,
-                        modifier = Modifier.size(30.dp)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onLongClick),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Default.MoreVert,
                             contentDescription = "Chat Options",
                             tint = tokens.secondaryText,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }

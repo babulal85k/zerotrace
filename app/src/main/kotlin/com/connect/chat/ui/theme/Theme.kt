@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import com.connect.chat.data.local.AccentColorOption
 import com.connect.chat.data.local.ChatWallpaperOption
@@ -20,12 +21,15 @@ import com.connect.chat.data.local.ThemeModeOption
 
 private fun buildDarkColorScheme(accent: Color, secondary: Color) = darkColorScheme(
     primary = accent,
-    onPrimary = onPrimaryDark,
+    onPrimary = if (accent.luminance() > 0.42f) Color(0xFF041426) else onPrimaryDark,
     primaryContainer = primaryContainerDark,
     onPrimaryContainer = onPrimaryContainerDark,
     secondary = secondary,
     onSecondary = onSecondaryDark,
+    secondaryContainer = surfaceContainerDark,
+    onSecondaryContainer = onSurfaceDark,
     tertiary = tertiaryDark,
+    onTertiary = onTertiaryDark,
     background = backgroundDark,
     onBackground = onSurfaceDark,
     surface = surfaceDark,
@@ -34,11 +38,13 @@ private fun buildDarkColorScheme(accent: Color, secondary: Color) = darkColorSch
     onSurfaceVariant = onSurfaceVariantDark,
     surfaceContainerLowest = surfaceContainerLowestDark,
     surfaceContainerLow = surfaceContainerLowDark,
+    surfaceContainer = surfaceContainerDark,
     surfaceContainerHigh = surfaceContainerHighDark,
     surfaceContainerHighest = surfaceContainerHighestDark,
     outline = outlineDark,
     outlineVariant = outlineDark,
-    error = ZeroTraceError
+    error = ZeroTraceError,
+    onError = Color(0xFF28060E)
 )
 
 private fun buildLightColorScheme(accent: Color, secondary: Color) = lightColorScheme(
@@ -66,9 +72,9 @@ private fun buildLightColorScheme(accent: Color, secondary: Color) = lightColorS
 fun ConnectTheme(
     darkTheme: Boolean? = null,
     themeMode: ThemeModeOption = ThemeModeOption.DARK,
-    accentOption: AccentColorOption = AccentColorOption.EMERALD,
+    accentOption: AccentColorOption = AccentColorOption.ELECTRIC_BLUE,
     fontScaleOption: FontScaleOption = FontScaleOption.DEFAULT,
-    wallpaperOption: ChatWallpaperOption = ChatWallpaperOption.AMBIENT_TEAL,
+    wallpaperOption: ChatWallpaperOption = ChatWallpaperOption.MIDNIGHT_NAVY,
     reduceAnimationsPref: Boolean = false,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
@@ -83,7 +89,7 @@ fun ConnectTheme(
 
     val primaryAccent = if (useDark) Color(accentOption.hex) else primaryLight
     val secondaryAccent = if (useDark) {
-        if (accentOption == AccentColorOption.EMERALD) ZeroTraceSecondaryEmerald else primaryAccent.copy(alpha = 0.8f)
+        if (accentOption == AccentColorOption.ELECTRIC_BLUE) ZeroTraceSecondaryCyan else ZeroTraceTertiaryBlue
     } else {
         secondaryLight
     }
