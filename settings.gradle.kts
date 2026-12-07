@@ -32,4 +32,4 @@ plugins {
 
 rootProject.name = "ZeroTrace"
 
-include(":app")
+include(":app", ":monetization")

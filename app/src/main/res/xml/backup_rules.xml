@@ -1,13 +1,29 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   ZeroTrace Backup Exclusion Rules (Android 8.0–11 / API 26–30).
+   Excludes all sensitive local databases, preferences, vault files, and internal/external app storage
+   from Android Auto Backup until an end-to-end encrypted backup & recovery system is implemented.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Exclude all app private root files -->
+    <exclude domain="root" path="." />
+
+    <!-- Exclude local SQLite database (connect_device_vault.db, WAL/SHM, and all chat/vault metadata) -->
+    <exclude domain="database" path="." />
+    <exclude domain="database" path="connect_device_vault.db" />
+
+    <!-- Exclude all SharedPreferences (profile, app/vault lock PIN hash, chat/privacy, relay/admin, Firebase auth) -->
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="sharedpref" path="connect_chat_prefs.xml" />
+    <exclude domain="sharedpref" path="connect_profile_prefs.xml" />
+    <exclude domain="sharedpref" path="connect_lock_prefs.xml" />
+    <exclude domain="sharedpref" path="connect_control_prefs.xml" />
+
+    <!-- Exclude internal app files (encrypted vault files in zerotrace_vault_encrypted/ and media in connect_media/) -->
+    <exclude domain="file" path="." />
+    <exclude domain="file" path="zerotrace_vault_encrypted" />
+    <exclude domain="file" path="connect_media" />
+
+    <!-- Exclude app-specific external files directory -->
+    <exclude domain="external" path="." />
 </full-backup-content>

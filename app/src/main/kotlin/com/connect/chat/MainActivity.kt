@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.local.ThemeModeOption
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.webrtc.CallSession
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
       navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
     )
     ConnectApp.instance.handleNotificationIntent(intent)
+    ConnectApp.instance.inviteManager.handleIncomingIntent(intent)
 
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -66,6 +68,20 @@ class MainActivity : ComponentActivity() {
             )
             updatePipParams(active)
           }
+      }
+    }
+
+    lifecycleScope.launch {
+      var lastConsentUid: String? = null
+      repeatOnLifecycle(Lifecycle.State.STARTED) {
+        ConnectApp.instance.authManager.authState.collect { state ->
+          if (state is AuthState.Authenticated && !state.isSuperAdmin && lastConsentUid != state.uid) {
+            lastConsentUid = state.uid
+            ConnectApp.instance.adManager.requestUmpConsentIfNeeded(this@MainActivity)
+          } else if (state !is AuthState.Authenticated) {
+            lastConsentUid = null
+          }
+        }
       }
     }
 
@@ -122,6 +138,7 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     ConnectApp.instance.handleNotificationIntent(intent)
+    ConnectApp.instance.inviteManager.handleIncomingIntent(intent)
   }
 
   override fun onUserLeaveHint() {

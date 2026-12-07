@@ -94,6 +94,7 @@ class AdminAndProModelsTest {
         val config = SystemConfig()
         assertFalse(config.maintenanceMode)
         assertFalse(config.requireProForApp)
+        assertTrue(config.subscriptionsMenuEnabled)
         assertEquals(AnnouncementLevel.INFO, config.announcementLevel)
 
         val stats = UserMetadataStats()

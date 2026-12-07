@@ -12,14 +12,16 @@ android {
     applicationId = "com.zerotrace.chat"
     minSdk = 26
     targetSdk = 36
-    versionCode = 10
-    versionName = "2.0"
+    versionCode = 11
+    versionName = "3.0"
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      optimization {
+        enable = true
+      }
+      proguardFiles("proguard-rules.pro")
     }
   }
   compileOptions {
@@ -103,6 +105,13 @@ dependencies {
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
-  // Google Play Billing (Monthly / Yearly Pro Subscriptions)
-  implementation(libs.billing.ktx)
+  // Dedicated Monetization Module (Play Billing, Firestore Entitlements, Business & AdMob/UMP)
+  implementation(project(":monetization"))
+
+  // Deferred Deep Linking (Google Play Install Referrer) & QR Scanning (CameraX + ML Kit)
+  implementation(libs.installreferrer)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
+  implementation(libs.mlkit.barcode.scanning)
 }

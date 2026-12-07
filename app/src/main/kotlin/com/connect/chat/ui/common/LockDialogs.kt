@@ -3,6 +3,7 @@ package com.connect.chat.ui.common
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,10 +32,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,11 +50,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.data.local.AppLockManager
+import com.connect.chat.data.local.PinUpdateResult
+import com.connect.chat.data.local.PinVerificationResult
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.glassSurfaceColor
 import com.connect.chat.ui.theme.isConnectDarkTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+internal fun formatLockoutDuration(remainingMs: Long): String {
+    val totalSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return if (minutes > 0L) {
+        "${minutes}m ${seconds}s"
+    } else {
+        "${totalSeconds}s"
+    }
+}
 
 @Composable
 fun PinEntryDialog(
@@ -60,26 +78,77 @@ fun PinEntryDialog(
     isSettingNewPin: Boolean,
     appLockManager: AppLockManager,
     onDismiss: () -> Unit,
-    onSuccess: () -> Unit
+    onSuccess: () -> Unit,
+    isChangingPin: Boolean = false,
+    onVerifyExistingPin: (suspend (String) -> PinVerificationResult)? = null,
+    onBiometricVerified: (() -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
+    val scope = rememberCoroutineScope()
     val isBiometricEnabled by appLockManager.isBiometricEnabled.collectAsStateWithLifecycle()
+    val lockoutState by appLockManager.lockoutState.collectAsStateWithLifecycle()
+
     var pinInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var hasVerifiedCurrent by remember { mutableStateOf(false) }
+    var verifiedCurrentPin by remember { mutableStateOf<String?>(null) }
+    var verifiedViaBiometric by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            verifiedCurrentPin = null
+            pinInput = ""
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        appLockManager.refreshLockoutState()
+    }
+
+    LaunchedEffect(lockoutState.isLockedOut, lockoutState.remainingLockoutMs) {
+        if (lockoutState.isLockedOut) {
+            delay(1_000L)
+            appLockManager.refreshLockoutState()
+        }
+    }
+
+    val isEnteringNewPin = isSettingNewPin || (isChangingPin && hasVerifiedCurrent)
     val keyguardManager = remember(context) {
         context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
     }
-    val canUseBiometricOrDevice = !isSettingNewPin &&
+    val blockBiometricDuringLockout = isChangingPin || onBiometricVerified != null
+    val canUseBiometricOrDevice = !isEnteringNewPin &&
+        !(blockBiometricDuringLockout && lockoutState.isLockedOut) &&
         isBiometricEnabled &&
         BiometricHelper.isBiometricOrCredentialAvailable(context)
+
+    fun handleVerifiedExistingStep(viaBiometric: Boolean) {
+        if (isChangingPin && !hasVerifiedCurrent) {
+            hasVerifiedCurrent = true
+            verifiedViaBiometric = viaBiometric
+            pinInput = ""
+            errorText = null
+        } else {
+            if (viaBiometric && onBiometricVerified != null) {
+                val allowed = onBiometricVerified()
+                if (!allowed) {
+                    appLockManager.refreshLockoutState()
+                    errorText = "Unable to verify while locked out or biometrics are disabled."
+                    return
+                }
+            }
+            pinInput = ""
+            onSuccess()
+        }
+    }
 
     val deviceCredentialLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            onSuccess()
+            handleVerifiedExistingStep(viaBiometric = true)
         }
     }
 
@@ -88,7 +157,7 @@ fun PinEntryDialog(
             context = context,
             title = title,
             subtitle = "Verify identity with biometrics or device lock",
-            onSuccess = onSuccess,
+            onSuccess = { handleVerifiedExistingStep(viaBiometric = true) },
             onError = { msg -> errorText = msg },
             onFallbackToDeviceCredentialIntent = {
                 @Suppress("DEPRECATION")
@@ -101,8 +170,28 @@ fun PinEntryDialog(
         )
     }
 
+    val activeSubtitle = when {
+        isChangingPin && !hasVerifiedCurrent -> "Enter your current PIN or verify biometrics to continue."
+        isChangingPin && hasVerifiedCurrent -> "Enter a new 4-6 digit PIN."
+        else -> subtitle
+    }
+
+    val activeLabel = when {
+        isEnteringNewPin -> "Enter 4-6 digit PIN"
+        isChangingPin -> "Enter Current PIN"
+        else -> "Enter Lock PIN"
+    }
+
+    val lockoutWarning = if (lockoutState.isLockedOut && !isSettingNewPin) {
+        "Too many incorrect attempts. Try again in ${formatLockoutDuration(lockoutState.remainingLockoutMs)}."
+    } else {
+        null
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!isVerifying) onDismiss()
+        },
         containerColor = glassSurfaceColor(isConnectDarkTheme(), elevated = true),
         title = {
             Text(text = title, fontWeight = FontWeight.Bold, color = tokens.primaryText)
@@ -110,7 +199,7 @@ fun PinEntryDialog(
         text = {
             Column {
                 Text(
-                    text = subtitle,
+                    text = activeSubtitle,
                     fontSize = 13.sp,
                     color = tokens.secondaryText
                 )
@@ -123,21 +212,24 @@ fun PinEntryDialog(
                             errorText = null
                         }
                     },
-                    label = { Text(if (isSettingNewPin) "Enter 4-6 digit PIN" else "Enter Lock PIN") },
+                    label = { Text(activeLabel) },
+                    enabled = !isVerifying,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (errorText != null) {
+                val displayedError = lockoutWarning ?: errorText
+                if (displayedError != null) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(text = errorText!!, fontSize = 12.sp, color = tokens.error)
+                    Text(text = displayedError, fontSize = 12.sp, color = tokens.error)
                 }
                 if (canUseBiometricOrDevice) {
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = { triggerBiometricUnlock() },
+                        enabled = !isVerifying,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
@@ -154,19 +246,77 @@ fun PinEntryDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isVerifying && !(lockoutState.isLockedOut && !isSettingNewPin),
                 onClick = {
-                    if (isSettingNewPin) {
-                        if (pinInput.length < 4) {
+                    val candidate = pinInput
+                    if (isEnteringNewPin) {
+                        if (candidate.length < 4) {
                             errorText = "PIN must be at least 4 digits."
-                        } else {
-                            appLockManager.setPin(pinInput)
-                            onSuccess()
+                            return@Button
+                        }
+                        isVerifying = true
+                        scope.launch {
+                            val result = when {
+                                isSettingNewPin -> appLockManager.setPinAsync(candidate)
+                                verifiedViaBiometric -> appLockManager.replacePinAfterBiometricAuthAsync(candidate)
+                                else -> appLockManager.changePinAsync(verifiedCurrentPin.orEmpty(), candidate)
+                            }
+                            isVerifying = false
+                            when (result) {
+                                is PinUpdateResult.Success -> {
+                                    verifiedCurrentPin = null
+                                    pinInput = ""
+                                    onSuccess()
+                                }
+                                is PinUpdateResult.InvalidInput -> errorText = result.reason
+                                is PinUpdateResult.StorageError -> errorText = result.reason
+                                is PinUpdateResult.VerificationFailed -> {
+                                    errorText = when (val vr = result.verificationResult) {
+                                        is PinVerificationResult.LockedOut ->
+                                            "Too many incorrect attempts. Try again in ${formatLockoutDuration(vr.remainingLockoutMs)}."
+                                        else -> "Unable to verify PIN. Please try again."
+                                    }
+                                }
+                            }
                         }
                     } else {
-                        if (appLockManager.verifyPin(pinInput)) {
-                            onSuccess()
-                        } else {
-                            errorText = "Incorrect PIN. Try again."
+                        if (candidate.length < 4) {
+                            errorText = "Enter your 4-6 digit PIN."
+                            return@Button
+                        }
+                        isVerifying = true
+                        scope.launch {
+                            val result = onVerifyExistingPin?.invoke(candidate)
+                                ?: appLockManager.verifyPinAsync(candidate)
+                            isVerifying = false
+                            when (result) {
+                                is PinVerificationResult.Success -> {
+                                    if (!result.migrationError.isNullOrBlank()) {
+                                        Toast.makeText(context, result.migrationError, Toast.LENGTH_LONG).show()
+                                    }
+                                    if (isChangingPin) {
+                                        verifiedCurrentPin = candidate
+                                        handleVerifiedExistingStep(viaBiometric = false)
+                                    } else {
+                                        pinInput = ""
+                                        onSuccess()
+                                    }
+                                }
+                                is PinVerificationResult.IncorrectPin -> {
+                                    errorText = if (result.remainingLockoutMs > 0L) {
+                                        "Too many incorrect attempts. Try again in ${formatLockoutDuration(result.remainingLockoutMs)}."
+                                    } else {
+                                        "Incorrect PIN. Try again."
+                                    }
+                                }
+                                is PinVerificationResult.LockedOut -> {
+                                    errorText = "Too many incorrect attempts. Try again in ${formatLockoutDuration(result.remainingLockoutMs)}."
+                                }
+                                is PinVerificationResult.CorruptedRecord,
+                                is PinVerificationResult.NoPinSet -> {
+                                    errorText = "Unable to verify PIN. Please try again or use biometrics."
+                                }
+                            }
                         }
                     }
                 },
@@ -175,11 +325,20 @@ fun PinEntryDialog(
                     contentColor = tokens.onAccent
                 )
             ) {
-                Text(if (isSettingNewPin) "Set PIN" else "Unlock", fontWeight = FontWeight.Bold)
+                val buttonText = when {
+                    isVerifying -> "Verifying..."
+                    isEnteringNewPin -> if (isChangingPin) "Update PIN" else "Set PIN"
+                    isChangingPin || onVerifyExistingPin != null -> "Verify"
+                    else -> "Unlock"
+                }
+                Text(buttonText, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isVerifying
+            ) {
                 Text("Cancel", color = tokens.secondaryText)
             }
         }
@@ -193,9 +352,23 @@ fun AppLockGateScreen(
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
+    val scope = rememberCoroutineScope()
     val isBiometricEnabled by appLockManager.isBiometricEnabled.collectAsStateWithLifecycle()
+    val lockoutState by appLockManager.lockoutState.collectAsStateWithLifecycle()
     var pinInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        appLockManager.refreshLockoutState()
+    }
+
+    LaunchedEffect(lockoutState.isLockedOut, lockoutState.remainingLockoutMs) {
+        if (lockoutState.isLockedOut) {
+            delay(1_000L)
+            appLockManager.refreshLockoutState()
+        }
+    }
 
     val keyguardManager = remember(context) {
         context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -236,6 +409,12 @@ fun AppLockGateScreen(
         if (canUseBiometric) {
             triggerBiometric()
         }
+    }
+
+    val lockoutWarning = if (lockoutState.isLockedOut) {
+        "Too many incorrect attempts. Try again in ${formatLockoutDuration(lockoutState.remainingLockoutMs)}."
+    } else {
+        null
     }
 
     ConnectAmbientBackground(modifier = Modifier.fillMaxSize()) {
@@ -294,6 +473,7 @@ fun AppLockGateScreen(
                             }
                         },
                         label = { Text("Enter PIN") },
+                        enabled = !isVerifying,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
@@ -301,19 +481,48 @@ fun AppLockGateScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (errorText != null) {
+                    val displayedError = lockoutWarning ?: errorText
+                    if (displayedError != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(text = errorText!!, fontSize = 12.sp, color = tokens.error)
+                        Text(text = displayedError, fontSize = 12.sp, color = tokens.error)
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
+                        enabled = !isVerifying && !lockoutState.isLockedOut,
                         onClick = {
-                            if (appLockManager.verifyPin(pinInput)) {
-                                appLockManager.unlockApp()
-                                onUnlocked()
-                            } else {
-                                errorText = "Incorrect PIN"
+                            if (pinInput.length < 4) {
+                                errorText = "Enter your 4-6 digit PIN."
+                                return@Button
+                            }
+                            isVerifying = true
+                            scope.launch {
+                                val result = appLockManager.verifyPinAsync(pinInput)
+                                isVerifying = false
+                                when (result) {
+                                    is PinVerificationResult.Success -> {
+                                        if (!result.migrationError.isNullOrBlank()) {
+                                            Toast.makeText(context, result.migrationError, Toast.LENGTH_LONG).show()
+                                        }
+                                        pinInput = ""
+                                        appLockManager.unlockApp()
+                                        onUnlocked()
+                                    }
+                                    is PinVerificationResult.IncorrectPin -> {
+                                        errorText = if (result.remainingLockoutMs > 0L) {
+                                            "Too many incorrect attempts. Try again in ${formatLockoutDuration(result.remainingLockoutMs)}."
+                                        } else {
+                                            "Incorrect PIN"
+                                        }
+                                    }
+                                    is PinVerificationResult.LockedOut -> {
+                                        errorText = "Too many incorrect attempts. Try again in ${formatLockoutDuration(result.remainingLockoutMs)}."
+                                    }
+                                    is PinVerificationResult.CorruptedRecord,
+                                    is PinVerificationResult.NoPinSet -> {
+                                        errorText = "Unable to verify PIN. Use biometrics or try again."
+                                    }
+                                }
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -325,13 +534,14 @@ fun AppLockGateScreen(
                             .fillMaxWidth()
                             .height(48.dp)
                     ) {
-                        Text("Unlock", fontWeight = FontWeight.Bold)
+                        Text(if (isVerifying) "Verifying..." else "Unlock", fontWeight = FontWeight.Bold)
                     }
 
                     if (canUseBiometric) {
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = { triggerBiometric() },
+                            enabled = !isVerifying,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()

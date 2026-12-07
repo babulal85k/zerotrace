@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,8 +80,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.connect.chat.ConnectApp
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.DiscoverySearchChannel
+import com.connect.chat.monetization.ZeroTraceSponsoredAdCard
+import com.connect.chat.monetization.model.AdSurface
+import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceRadius
@@ -122,7 +127,8 @@ fun NewConversationBottomSheet(
     onDeleteContact: (Contact) -> Unit = {},
     onSelectContact: (Contact) -> Unit,
     onStartAudioCall: (Contact) -> Unit = {},
-    onStartVideoCall: (Contact) -> Unit = {}
+    onStartVideoCall: (Contact) -> Unit = {},
+    onOpenInviteFriends: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
@@ -162,7 +168,10 @@ fun NewConversationBottomSheet(
         contacts.filter { it.isSaved }.map { it.id }.toSet()
     }
     val savedContacts = remember(contacts) {
-        contacts.filter { it.isSaved && !it.isBlocked }
+        val demoIds = setOf("c_sarah", "c_alex", "c_connect_team")
+        contacts
+            .filter { it.isSaved && !it.isBlocked }
+            .sortedWith(compareBy<Contact> { it.id in demoIds }.thenBy { it.name.lowercase() })
     }
 
     val contactsPermLauncher = rememberLauncherForActivityResult(
@@ -175,7 +184,9 @@ fun NewConversationBottomSheet(
 
     LaunchedEffect(activeMode, hasContactsPermission, searchRevision, resumeCounter) {
         if (activeMode == NewChatSheetMode.FIND_CONTACTS && hasContactsPermission) {
-            isLoadingDeviceContacts = true
+            if (discoveredBookContacts.isEmpty()) {
+                isLoadingDeviceContacts = true
+            }
             searchError = null
             val loaded = if (deviceContacts.isEmpty()) readDeviceContacts(context) else deviceContacts
             deviceContacts = loaded
@@ -185,7 +196,9 @@ fun NewConversationBottomSheet(
             }.onSuccess { matched ->
                 discoveredBookContacts = matched.filter { it.id !in blockedContactIds }
             }.onFailure { err ->
-                discoveredBookContacts = emptyList()
+                if (discoveredBookContacts.isEmpty()) {
+                    discoveredBookContacts = emptyList()
+                }
                 searchError = err.localizedMessage
             }
             isLoadingDeviceContacts = false
@@ -262,7 +275,7 @@ fun NewConversationBottomSheet(
     val displayedContacts = remember(searchQuery, savedContacts, remoteResults, activeMode) {
         val trimmed = searchQuery.trim()
         if (trimmed.isBlank()) {
-            if (activeMode == NewChatSheetMode.NEW_CONVERSATION) savedContacts else savedContacts.take(8)
+            savedContacts
         } else {
             val digits = trimmed.filter { it.isDigit() }
             val matchingSaved = savedContacts.filter { c ->
@@ -384,6 +397,52 @@ fun NewConversationBottomSheet(
                             )
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Invite Friends entry point available inside New Conversation & Find People
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = tokens.primaryAccent.copy(alpha = 0.11f),
+                border = BorderStroke(0.75.dp, tokens.primaryAccent.copy(alpha = 0.36f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenInviteFriends)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = tokens.primaryAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Invite Friends to ZeroTrace",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.primaryText
+                        )
+                        Text(
+                            text = "Share link, QR code, or referral code — works even when hidden",
+                            fontSize = 11.sp,
+                            color = tokens.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "Invite",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.primaryAccent
+                    )
                 }
             }
 
@@ -643,6 +702,15 @@ fun NewConversationBottomSheet(
                         )
                     }
                 } else {
+                    if (searchQuery.isBlank()) {
+                        ZeroTraceSectionTag(
+                            label = "Saved Contacts",
+                            trailing = "${displayedContacts.size}",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        )
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -681,6 +749,18 @@ fun NewConversationBottomSheet(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            ZeroTraceSponsoredAdCard(
+                surface = AdSurface.DISCOVER_PEOPLE,
+                entitlementService = ConnectApp.instance.entitlementService,
+                adManager = ConnectApp.instance.adManager,
+                cardColor = tokens.surface,
+                borderColor = tokens.divider,
+                primaryTextColor = tokens.primaryText,
+                secondaryTextColor = tokens.secondaryText,
+                accentColor = tokens.primaryAccent
+            )
 
             contactPendingDelete?.let { target ->
                 AlertDialog(

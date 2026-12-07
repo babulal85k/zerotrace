@@ -106,13 +106,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import com.connect.chat.AudioCall
 import com.connect.chat.BlockedContacts
+import com.connect.chat.BusinessAccount
+import com.connect.chat.BusinessDiscovery
 import com.connect.chat.ChatDetail
 import com.connect.chat.ConnectApp
 import com.connect.chat.DevicePrivacyInfo
 import com.connect.chat.EncryptionInfo
 import com.connect.chat.GlobalSearch
+import com.connect.chat.InviteFriends
 import com.connect.chat.Profile
 import com.connect.chat.StorageManagement
+import com.connect.chat.SubscriptionPlans
+import com.connect.chat.SubscriptionStatus
 import com.connect.chat.VideoCall
 import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.firebase.ContactPresence
@@ -195,9 +200,9 @@ fun MainScreen(
     )
     val firebaseStatus by relayManager.connectionStatus.collectAsStateWithLifecycle()
     val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
+    val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
     val userModeration by relayManager.currentUserModeration.collectAsStateWithLifecycle()
     val systemConfig by relayManager.systemConfig.collectAsStateWithLifecycle()
-    val isProActive = userSubscription.isProActive()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var proUpgradeFeature by remember { mutableStateOf<String?>(null) }
@@ -255,10 +260,6 @@ fun MainScreen(
             Toast.makeText(context, "Calling has been restricted by an administrator.", Toast.LENGTH_LONG).show()
             return
         }
-        if (callType == CallType.VIDEO && !isProActive) {
-            proUpgradeFeature = "HD Video Calling"
-            return
-        }
         val granted = if (callType == CallType.VIDEO) {
             PermissionUtils.hasVideoCallPermissions(context)
         } else {
@@ -278,11 +279,21 @@ fun MainScreen(
     }
 
     proUpgradeFeature?.let { feature ->
-        ProUpgradeSheet(
-            featureName = feature,
-            subscription = userSubscription,
-            onDismiss = { proUpgradeFeature = null }
-        )
+        if (systemConfig.subscriptionsMenuEnabled) {
+            ProUpgradeSheet(
+                featureName = feature,
+                subscription = userSubscription,
+                onDismiss = { proUpgradeFeature = null },
+                onViewAllPlans = { onNavigate(SubscriptionPlans) }
+            )
+        } else {
+            proUpgradeFeature = null
+            Toast.makeText(
+                context,
+                "$feature requires an active plan assigned by your administrator.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     if (permissionMissingMessage != null) {
@@ -507,6 +518,7 @@ fun MainScreen(
                         )
                         relayManager.sendTransitMessage(inviteMsg, savedContact.id)
                     }
+                    Toast.makeText(context, "Saved ${savedContact.name}", Toast.LENGTH_SHORT).show()
                 }
             },
             onDeleteContact = { contact ->
@@ -538,6 +550,10 @@ fun MainScreen(
                         onNavigate(VideoCall(contact.id, contact.name))
                     }
                 }
+            },
+            onOpenInviteFriends = {
+                showNewChatSheet = false
+                onNavigate(InviteFriends)
             }
         )
     }
@@ -637,42 +653,58 @@ fun MainScreen(
                     label = "mainTabContent"
                 ) { tabIndex ->
                     when (tabIndex) {
-                        0 -> ChatsTabContent(
-                            conversations = conversations,
-                            onlineContacts = realOnlineContacts,
-                            contactPresence = contactPresence,
-                            contactAvatarPhotos = contactAvatarPhotos,
-                            incomingLiveDrafts = incomingLiveDrafts,
-                            onSearchClick = { onNavigate(GlobalSearch) },
-                            onOnlineContactClick = { contact ->
-                                scope.launch {
-                                    val convId = repository.startOrGetConversation(contact.copy(isSaved = true))
-                                    onNavigate(ChatDetail(convId, contact.id, contact.name))
-                                }
-                            },
-                            onConversationClick = { conv ->
-                                if (conv.isLocked) {
-                                    chatPendingUnlockOpen = conv
-                                } else {
-                                    onNavigate(ChatDetail(conv.id, conv.contactId, conv.contactName))
-                                }
-                            },
-                            onConversationLongClick = { conv -> selectedChatForMenu = conv },
-                            onSwipePin = { conv ->
-                                scope.launch { repository.setConversationPinned(conv.id, !conv.isPinned) }
-                            },
-                            onSwipeMute = { conv ->
-                                scope.launch { repository.setConversationMuted(conv.id, !conv.isMuted) }
-                            },
-                            onStartConversation = {
-                                sheetInitialMode = NewChatSheetMode.NEW_CONVERSATION
-                                showNewChatSheet = true
-                            },
-                            onFindPeople = {
-                                sheetInitialMode = NewChatSheetMode.FIND_PEOPLE
-                                showNewChatSheet = true
+                        0 -> {
+                            val convContactIds = remember(conversations) {
+                                conversations.map { it.contactId }.toSet()
                             }
-                        )
+                            val savedWithoutConversation = remember(contacts, convContactIds) {
+                                val demoIds = setOf("c_sarah", "c_alex", "c_connect_team")
+                                contacts.filter {
+                                    it.isSaved &&
+                                        !it.isBlocked &&
+                                        it.id !in convContactIds &&
+                                        it.id !in demoIds
+                                }
+                            }
+                            ChatsTabContent(
+                                conversations = conversations,
+                                onlineContacts = realOnlineContacts,
+                                savedContactsWithoutConversation = savedWithoutConversation,
+                                contactPresence = contactPresence,
+                                contactAvatarPhotos = contactAvatarPhotos,
+                                incomingLiveDrafts = incomingLiveDrafts,
+                                onSearchClick = { onNavigate(GlobalSearch) },
+                                onOnlineContactClick = { contact ->
+                                    scope.launch {
+                                        val convId = repository.startOrGetConversation(contact.copy(isSaved = true))
+                                        onNavigate(ChatDetail(convId, contact.id, contact.name))
+                                    }
+                                },
+                                onConversationClick = { conv ->
+                                    if (conv.isLocked) {
+                                        chatPendingUnlockOpen = conv
+                                    } else {
+                                        onNavigate(ChatDetail(conv.id, conv.contactId, conv.contactName))
+                                    }
+                                },
+                                onConversationLongClick = { conv -> selectedChatForMenu = conv },
+                                onSwipePin = { conv ->
+                                    scope.launch { repository.setConversationPinned(conv.id, !conv.isPinned) }
+                                },
+                                onSwipeMute = { conv ->
+                                    scope.launch { repository.setConversationMuted(conv.id, !conv.isMuted) }
+                                },
+                                onStartConversation = {
+                                    sheetInitialMode = NewChatSheetMode.NEW_CONVERSATION
+                                    showNewChatSheet = true
+                                },
+                                onFindPeople = {
+                                    sheetInitialMode = NewChatSheetMode.FIND_PEOPLE
+                                    showNewChatSheet = true
+                                },
+                                onInviteFriends = { onNavigate(InviteFriends) }
+                            )
+                        }
                         1 -> {
                             val myId = authedUser?.uid ?: ""
                             val savedContactsCount = remember(contacts, myId) {
@@ -781,8 +813,9 @@ fun MainScreen(
                         )
                         3 -> VaultTabContent(
                             storageStats = storageStats,
-                            isProActive = isProActive,
-                            onUpgradeToPro = { proUpgradeFeature = "Encrypted Media & File Vault" },
+                            entitlements = verifiedEntitlements,
+                            subscriptionsMenuEnabled = systemConfig.subscriptionsMenuEnabled,
+                            onUpgradeToPro = { onNavigate(SubscriptionPlans) },
                             onClearCache = { scope.launch { repository.clearDeviceData() } },
                             onReseedSampleData = { scope.launch { repository.seedSampleData() } }
                         )
@@ -806,8 +839,17 @@ fun MainScreen(
                             onUpdateContactIds = { newEmail, newPhone ->
                                 authManager.updateSecondaryContactInfo(newEmail, newPhone)
                             },
+                            onOpenInviteFriends = { onNavigate(InviteFriends) },
+                            onOpenPlans = { onNavigate(SubscriptionPlans) },
+                            onOpenSubscriptionStatus = { onNavigate(SubscriptionStatus) },
+                            onOpenBusinessAccount = { onNavigate(BusinessAccount) },
+                            onOpenBusinessDiscovery = { onNavigate(BusinessDiscovery) },
                             onSignOut = {
                                 relayManager.onUserSignedOut()
+                                app.inviteManager.onUserSignedOut()
+                                app.entitlementService.onUserSignedOut()
+                                app.playBillingManager.onUserSignedOut()
+                                app.adManager.onUserSignedOut()
                                 authManager.signOut()
                             },
                             onDeleteAccount = {
@@ -1008,6 +1050,7 @@ private fun ChatActionSheetItem(
 fun ChatsTabContent(
     conversations: List<Conversation>,
     onlineContacts: List<Contact> = emptyList(),
+    savedContactsWithoutConversation: List<Contact> = emptyList(),
     contactPresence: Map<String, ContactPresence> = emptyMap(),
     contactAvatarPhotos: Map<String, String> = emptyMap(),
     incomingLiveDrafts: Map<String, LiveTextDraft> = emptyMap(),
@@ -1018,7 +1061,8 @@ fun ChatsTabContent(
     onSwipePin: (Conversation) -> Unit = {},
     onSwipeMute: (Conversation) -> Unit = {},
     onStartConversation: () -> Unit = {},
-    onFindPeople: () -> Unit = {}
+    onFindPeople: () -> Unit = {},
+    onInviteFriends: () -> Unit = {}
 ) {
     val tokens = LocalZeroTraceTokens.current
     var activeFilter by rememberSaveable { mutableStateOf(ChatListFilter.ALL) }
@@ -1156,11 +1200,59 @@ fun ChatsTabContent(
             }
         }
 
+        if (savedContactsWithoutConversation.isNotEmpty()) {
+            item(key = "saved_contacts_strip") {
+                Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                    ZeroTraceSectionTag(
+                        label = "Saved Contacts",
+                        trailing = "${savedContactsWithoutConversation.size}",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(savedContactsWithoutConversation, key = { "saved_quick_${it.id}" }) { contact ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(68.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOnlineContactClick(contact) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                AvatarView(
+                                    name = contact.name,
+                                    seed = contact.avatarSeed.ifBlank { contact.id },
+                                    size = 50.dp,
+                                    isOnline = contactPresence[contact.id]?.isOnline ?: false,
+                                    photoPath = contactAvatarPhotos[contact.id]
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = contact.name.substringBefore(" "),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (conversations.isEmpty()) {
             item(key = "empty_chats") {
                 EmptyChatsState(
                     onStartConversation = onStartConversation,
                     onFindPeople = onFindPeople,
+                    onInviteFriends = onInviteFriends,
                     modifier = Modifier.padding(top = 16.dp)
                 )
             }

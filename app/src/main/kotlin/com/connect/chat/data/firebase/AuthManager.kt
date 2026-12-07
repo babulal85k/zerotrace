@@ -202,6 +202,9 @@ class AuthManager(
                 val result = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
                 val user = result.user ?: throw IllegalStateException("Account creation failed.")
                 prefs.edit().putString("name_${user.uid}", cleanName).apply()
+                if (ConnectApp.isInitialized) {
+                    ConnectApp.instance.chatPreferences.setPostRegistrationReferralPromptPending(user.uid, true)
+                }
                 runCatching {
                     val profileUpdate = UserProfileChangeRequest.Builder()
                         .setDisplayName(cleanName)
@@ -457,7 +460,12 @@ class AuthManager(
                 ) {
                     val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
                     val firebaseCred = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-                    auth.signInWithCredential(firebaseCred).await()
+                    val authResult = auth.signInWithCredential(firebaseCred).await()
+                    val isNewUser = authResult.additionalUserInfo?.isNewUser == true
+                    val signedInUid = authResult.user?.uid.orEmpty()
+                    if (isNewUser && signedInUid.isNotBlank() && ConnectApp.isInitialized) {
+                        ConnectApp.instance.chatPreferences.setPostRegistrationReferralPromptPending(signedInUid, true)
+                    }
                     _googleAuthState.value = GoogleAuthState.Idle
                 } else {
                     _googleAuthState.value = GoogleAuthState.Error("Unexpected credential type received.")

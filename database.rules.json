@@ -24,6 +24,7 @@
         "announcementText": { ".validate": "newData.isString() && newData.val().length <= 400" },
         "announcementLevel": { ".validate": "newData.isString() && (newData.val() == 'INFO' || newData.val() == 'WARNING' || newData.val() == 'CRITICAL')" },
         "requireProForApp": { ".validate": "newData.isBoolean()" },
+        "subscriptionsMenuEnabled": { ".validate": "newData.isBoolean()" },
         "updatedAt": { ".validate": "newData.isNumber()" },
         "updatedBy": { ".validate": "newData.isString() && newData.val().length <= 128" }
       }
@@ -156,6 +157,18 @@
       }
     },
 
+    "savedContacts": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && auth.uid == $userId",
+        ".write": "auth != null && auth.uid == $userId",
+        "$peerId": {
+          ".validate": "!newData.exists() || ($peerId != $userId && newData.hasChildren(['id', 'name', 'phoneOrHandle', 'avatarSeed', 'savedAt']) && newData.child('id').val() == $peerId && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 120 && newData.child('phoneOrHandle').isString() && newData.child('phoneOrHandle').val().length <= 160 && newData.child('avatarSeed').isString() && newData.child('avatarSeed').val().length <= 128 && newData.child('savedAt').isNumber() && (!newData.child('statusMessage').exists() || (newData.child('statusMessage').isString() && newData.child('statusMessage').val().length <= 200)))"
+        }
+      }
+    },
+
     "avatars": {
       ".read": false,
       ".write": false,
@@ -206,6 +219,72 @@
     "rateLimits": {
       ".read": false,
       ".write": false
+    },
+
+    "inviteTokens": {
+      ".read": "auth != null && root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true",
+      ".write": false,
+      "$tokenHash": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true) || (!data.exists() && newData.exists() && newData.child('inviterUid').val() == auth.uid && newData.child('tokenHash').val() == $tokenHash && newData.child('usedCount').val() == 0 && newData.child('status').val() == 'ACTIVE') || (data.exists() && data.child('inviterUid').val() == auth.uid && (!newData.exists() || newData.child('inviterUid').val() == auth.uid)) || (data.exists() && newData.exists() && data.child('inviterUid').val() != auth.uid && data.child('status').val() == 'ACTIVE' && (!data.child('revokedAt').exists() || data.child('revokedAt').val() == 0) && data.child('expiresAt').val() > now && data.child('usedCount').val() < data.child('maxUses').val() && !root.child('blocks').child(data.child('inviterUid').val()).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child(data.child('inviterUid').val()).exists() && !root.child('inviteUserRedemptions').child(auth.uid).child(data.child('inviteId').val()).exists() && newData.child('inviteId').val() == data.child('inviteId').val() && newData.child('tokenHash').val() == $tokenHash && newData.child('inviterUid').val() == data.child('inviterUid').val() && newData.child('maxUses').val() == data.child('maxUses').val() && newData.child('expiresAt').val() == data.child('expiresAt').val() && newData.child('usedCount').val() == data.child('usedCount').val() + 1 && (newData.child('status').val() == 'ACTIVE' || newData.child('status').val() == 'USED')))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['inviteId', 'tokenHash', 'inviterUid', 'inviterName', 'maxUses', 'usedCount', 'createdAt', 'expiresAt', 'status']) && newData.child('tokenHash').val() == $tokenHash && newData.child('inviterName').isString() && newData.child('inviterName').val().length >= 1 && newData.child('inviterName').val().length <= 80 && newData.child('maxUses').isNumber() && newData.child('maxUses').val() >= 1 && newData.child('maxUses').val() <= 100 && newData.child('usedCount').isNumber() && newData.child('usedCount').val() >= 0 && newData.child('usedCount').val() <= newData.child('maxUses').val())"
+      }
+    },
+
+    "referralCodes": {
+      ".read": false,
+      ".write": false,
+      "$codeHash": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true) || (!data.exists() && newData.exists() && newData.child('inviterUid').val() == auth.uid && newData.child('codeHash').val() == $codeHash && newData.child('usedCount').val() == 0 && newData.child('status').val() == 'ACTIVE') || (data.exists() && data.child('inviterUid').val() == auth.uid && (!newData.exists() || newData.child('inviterUid').val() == auth.uid)) || (data.exists() && newData.exists() && data.child('inviterUid').val() != auth.uid && data.child('status').val() == 'ACTIVE' && (!data.child('revokedAt').exists() || data.child('revokedAt').val() == 0) && data.child('expiresAt').val() > now && data.child('usedCount').val() < data.child('maxUses').val() && !root.child('blocks').child(data.child('inviterUid').val()).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child(data.child('inviterUid').val()).exists() && newData.child('inviteId').val() == data.child('inviteId').val() && newData.child('tokenHash').val() == data.child('tokenHash').val() && newData.child('codeHash').val() == $codeHash && newData.child('inviterUid').val() == data.child('inviterUid').val() && newData.child('usedCount').val() == data.child('usedCount').val() + 1))",
+        ".validate": "!newData.exists() || (newData.hasChildren(['inviteId', 'tokenHash', 'codeHash', 'inviterUid', 'inviterName', 'maxUses', 'usedCount', 'createdAt', 'expiresAt', 'status']) && newData.child('codeHash').val() == $codeHash)"
+      }
+    },
+
+    "userInvites": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        ".write": "auth != null && (auth.uid == $userId || (root.child('system/superAdmin/uid').val() == auth.uid && root.child('system/superAdmin/locked').val() == true))",
+        "$inviteId": {
+          ".validate": "!newData.exists() || (newData.hasChildren(['inviteId', 'tokenHash', 'method', 'maxUses', 'usedCount', 'createdAt', 'expiresAt', 'status']) && newData.child('inviteId').val() == $inviteId)"
+        }
+      }
+    },
+
+    "userActiveRecipientInvites": {
+      ".read": false,
+      ".write": false,
+      "$userId": {
+        ".read": "auth != null && auth.uid == $userId",
+        ".write": "auth != null && auth.uid == $userId"
+      }
+    },
+
+    "inviteUserRedemptions": {
+      ".read": false,
+      ".write": false,
+      "$accepterUid": {
+        ".read": "auth != null && auth.uid == $accepterUid",
+        "$inviteId": {
+          ".write": "auth != null && auth.uid == $accepterUid && !data.exists() && newData.exists() && newData.child('inviteId').val() == $inviteId"
+        }
+      }
+    },
+
+    "inviteClaims": {
+      ".read": false,
+      ".write": false,
+      "$inviterUid": {
+        ".read": "auth != null && auth.uid == $inviterUid",
+        "$inviteId": {
+          "$accepterUid": {
+            ".read": "auth != null && (auth.uid == $inviterUid || auth.uid == $accepterUid)",
+            ".write": "auth != null && auth.uid == $accepterUid && !data.exists() && newData.exists() && $inviterUid != auth.uid && newData.child('accepterUid').val() == auth.uid && newData.child('inviterUid').val() == $inviterUid && newData.child('inviteId').val() == $inviteId && root.child('inviteTokens').child(newData.child('tokenHash').val()).exists() && root.child('inviteTokens').child(newData.child('tokenHash').val()).child('inviterUid').val() == $inviterUid && root.child('inviteTokens').child(newData.child('tokenHash').val()).child('status').val() != 'REVOKED' && root.child('inviteTokens').child(newData.child('tokenHash').val()).child('expiresAt').val() > now && !root.child('blocks').child($inviterUid).child(auth.uid).exists() && !root.child('blocks').child(auth.uid).child($inviterUid).exists()"
+          }
+        }
+      }
     },
 
     "transit": {

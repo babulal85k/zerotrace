@@ -1,19 +1,36 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   ZeroTrace Data Extraction Rules (Android 12+ / API 31+).
+   Blocks both Cloud Backup and Device-to-Device (D2D) transfers for all sensitive local databases,
+   preferences, vault files, and internal/external app storage until encrypted backup is implemented.
 -->
 <data-extraction-rules>
-    <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="root" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="database" path="connect_device_vault.db" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="connect_chat_prefs.xml" />
+        <exclude domain="sharedpref" path="connect_profile_prefs.xml" />
+        <exclude domain="sharedpref" path="connect_lock_prefs.xml" />
+        <exclude domain="sharedpref" path="connect_control_prefs.xml" />
+        <exclude domain="file" path="." />
+        <exclude domain="file" path="zerotrace_vault_encrypted" />
+        <exclude domain="file" path="connect_media" />
+        <exclude domain="external" path="." />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="root" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="database" path="connect_device_vault.db" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="connect_chat_prefs.xml" />
+        <exclude domain="sharedpref" path="connect_profile_prefs.xml" />
+        <exclude domain="sharedpref" path="connect_lock_prefs.xml" />
+        <exclude domain="sharedpref" path="connect_control_prefs.xml" />
+        <exclude domain="file" path="." />
+        <exclude domain="file" path="zerotrace_vault_encrypted" />
+        <exclude domain="file" path="connect_media" />
+        <exclude domain="external" path="." />
     </device-transfer>
-    -->
 </data-extraction-rules>

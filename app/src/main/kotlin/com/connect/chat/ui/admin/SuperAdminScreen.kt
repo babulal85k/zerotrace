@@ -7,7 +7,6 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,17 +31,15 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -51,18 +47,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -79,46 +72,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
-import com.connect.chat.data.firebase.AdminActivityEvent
-import com.connect.chat.data.firebase.AdminRegisteredUser
 import com.connect.chat.data.firebase.FirebaseConnectionStatus
 import com.connect.chat.data.local.models.AbuseReport
-import com.connect.chat.data.local.models.AnnouncementLevel
 import com.connect.chat.data.local.models.ReportStatus
 import com.connect.chat.data.local.models.SubscriptionPlan
 import com.connect.chat.data.local.models.SubscriptionStatus
-import com.connect.chat.data.local.models.SystemConfig
 import com.connect.chat.data.local.models.UserMetadataStats
 import com.connect.chat.data.local.models.UserModerationState
-import com.connect.chat.data.local.models.UserSubscription
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-private val AdminBgTop = Color(0xFF061426)
-private val AdminBgBottom = Color(0xFF0B2038)
-private val AdminCardBg = Color(0xFF102B46)
-private val AdminCardElevated = Color(0xFF183B5B)
-private val AdminBorder = Color(0xFF294966)
-private val AdminGold = Color(0xFF56A9FF)
-private val AdminAmber = Color(0xFFFFB020)
-private val AdminEmerald = Color(0xFF35D6A0)
-private val AdminCyan = Color(0xFF19C8FF)
-private val AdminRed = Color(0xFFFF647C)
-private val AdminTextPrimary = Color(0xFFF0F6FF)
-private val AdminTextSecondary = Color(0xFF9CB2C9)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -133,6 +101,7 @@ fun SuperAdminScreen(
         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     }
     val app = ConnectApp.instance
+    val backendClient = remember(app) { SuperAdminBackendClient(app.monetizationBackendClient) }
 
     val users by app.firebaseRelay.adminUsers.collectAsStateWithLifecycle()
     val activityEvents by app.firebaseRelay.adminActivity.collectAsStateWithLifecycle()
@@ -144,50 +113,104 @@ fun SuperAdminScreen(
     val dashboardError by app.firebaseRelay.adminDashboardError.collectAsStateWithLifecycle()
     val connectionStatus by app.firebaseRelay.connectionStatus.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Users, 1=Reports, 2=Activity, 3=System
+    var backendSnapshot by remember { mutableStateOf<SuperAdminBackendSnapshot?>(null) }
+    var backendError by remember { mutableStateOf<String?>(null) }
+    var isSyncingBackend by remember { mutableStateOf(false) }
+    var isMutatingBackend by remember { mutableStateOf(false) }
+    var revenueRange by remember { mutableStateOf("30d") }
+
+    // 0=Users, 1=Monetization, 2=Subscriptions, 3=Business, 4=Ads, 5=Invites, 6=Reports, 7=Audit, 8=System
+    var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var userFilter by remember { mutableStateOf("ALL") }
     var reportFilter by remember { mutableStateOf("OPEN_ACTIVE") }
     var activityFilter by remember { mutableStateOf("ALL") }
     var timeWindowFilter by remember { mutableStateOf("ALL") }
+    var auditSubMode by remember { mutableIntStateOf(0) } // 0=Live App Activity, 1=Server Monetization Audit
 
-    var inspectedUser by remember { mutableStateOf<AdminRegisteredUser?>(null) }
+    var inspectedUser by remember { mutableStateOf<AdminPlatformUser?>(null) }
     var inspectedReport by remember { mutableStateOf<AbuseReport?>(null) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
-    val onlineCount = remember(users) { users.count { it.isOnline } }
-    val activeProCount = remember(users, subscriptions) {
-        users.count { subscriptions[it.uid]?.isProActive() == true }
-    }
-    val openReportsCount = remember(reports) {
-        reports.count { it.status == ReportStatus.OPEN || it.status == ReportStatus.UNDER_REVIEW }
-    }
-
-    val filteredUsers = remember(users, searchQuery, userFilter, subscriptions, moderationStates) {
-        val q = searchQuery.trim().lowercase()
-        users.filter { user ->
-            val sub = subscriptions[user.uid]
-            val mod = moderationStates[user.uid]
-            val matchesFilter = when (userFilter) {
-                "ONLINE" -> user.isOnline
-                "PRO" -> sub?.isProActive() == true
-                "SUSPENDED" -> mod?.isSuspended == true
-                "RESTRICTED" -> mod != null && (!mod.canSendMessages || !mod.canMakeCalls || !mod.canPostStatus)
-                else -> true
+    fun refreshBackend(rangeOverride: String = revenueRange) {
+        scope.launch {
+            isSyncingBackend = true
+            val res = backendClient.fetchAllSnapshot(range = rangeOverride, relay = app.firebaseRelay)
+            isSyncingBackend = false
+            res.onSuccess { snap ->
+                backendSnapshot = snap
+                backendError = null
+            }.onFailure { err ->
+                backendError = err.message ?: "Backend telemetry sync unavailable"
             }
-            val matchesQuery = q.isEmpty() ||
-                user.name.lowercase().contains(q) ||
-                user.email.lowercase().contains(q) ||
-                user.phoneNumber.lowercase().contains(q) ||
-                user.connectId.lowercase().contains(q) ||
-                user.uid.lowercase().contains(q)
-            matchesFilter && matchesQuery
         }
     }
 
-    val filteredReports = remember(reports, searchQuery, reportFilter) {
+    LaunchedEffect(adminUid) {
+        refreshBackend("30d")
+    }
+
+    val mergedUsers = remember(users, backendSnapshot, subscriptions, moderationStates, userStats) {
+        AdminJsonParsers.mergeUsersWithPlatformAndRtdb(
+            rtdbUsers = users,
+            platformUsers = backendSnapshot?.platformControl?.users.orEmpty(),
+            rtdbSubs = subscriptions,
+            rtdbMods = moderationStates,
+            rtdbStats = userStats
+        )
+    }
+
+    val effectiveSnapshot = remember(backendSnapshot, users, subscriptions) {
+        val snap = backendSnapshot
+        if (snap != null && snap.cloudFunctionsAvailable) {
+            snap
+        } else {
+            val liveFallback = AdminJsonParsers.buildFallbackSnapshotFromRtdb(
+                users = users,
+                subscriptions = subscriptions,
+                invitesRaw = emptyList()
+            )
+            if (snap == null) {
+                liveFallback
+            } else {
+                snap.copy(
+                    kpis = liveFallback.kpis.copy(
+                        settlementStatusNote = snap.kpis.settlementStatusNote.ifBlank { liveFallback.kpis.settlementStatusNote }
+                    )
+                )
+            }
+        }
+    }
+
+    val effectiveReports = remember(reports, backendSnapshot) {
+        if (reports.isNotEmpty()) reports else backendSnapshot?.platformControl?.reports.orEmpty()
+    }
+
+    val effectiveActivity = remember(activityEvents, backendSnapshot) {
+        if (activityEvents.isNotEmpty()) activityEvents else backendSnapshot?.platformControl?.activity.orEmpty()
+    }
+
+    val effectiveSystemConfig = remember(systemConfig, backendSnapshot) {
+        val backendCfg = backendSnapshot?.platformControl?.systemConfig
+        if (systemConfig.updatedAt >= (backendCfg?.updatedAt ?: 0L)) systemConfig else backendCfg!!
+    }
+
+    val onlineCount = remember(mergedUsers) { mergedUsers.count { it.isOnline } }
+    val paidUsersCount = remember(mergedUsers) { mergedUsers.count { it.isPaidActive } }
+    val suspendedCount = remember(mergedUsers) { mergedUsers.count { it.isSuspended } }
+    val openReportsCount = remember(effectiveReports) {
+        effectiveReports.count { it.status == ReportStatus.OPEN || it.status == ReportStatus.UNDER_REVIEW }
+    }
+    val activeInvitesCount = effectiveSnapshot.platformControl.inviteSummary.active
+    val mrrValue = effectiveSnapshot.kpis.estimatedMrrInr
+
+    val filteredUsers = remember(mergedUsers, searchQuery, userFilter) {
+        AdminJsonParsers.filterAdminUsers(mergedUsers, searchQuery, userFilter)
+    }
+
+    val filteredReports = remember(effectiveReports, searchQuery, reportFilter) {
         val q = searchQuery.trim().lowercase()
-        reports.filter { report ->
+        effectiveReports.filter { report ->
             val matchesStatus = when (reportFilter) {
                 "OPEN_ACTIVE" -> report.status == ReportStatus.OPEN || report.status == ReportStatus.UNDER_REVIEW
                 "OPEN" -> report.status == ReportStatus.OPEN
@@ -208,7 +231,7 @@ fun SuperAdminScreen(
         }
     }
 
-    val filteredActivity = remember(activityEvents, searchQuery, activityFilter, timeWindowFilter) {
+    val filteredActivity = remember(effectiveActivity, searchQuery, activityFilter, timeWindowFilter) {
         val q = searchQuery.trim().lowercase()
         val now = System.currentTimeMillis()
         val minTs = when (timeWindowFilter) {
@@ -217,15 +240,16 @@ fun SuperAdminScreen(
             "7D" -> now - 7L * 86_400_000L
             else -> 0L
         }
-        activityEvents.filter { event ->
+        effectiveActivity.filter { event ->
             val matchesTime = event.timestamp >= minTs
             val matchesFilter = when (activityFilter) {
                 "AUTH" -> event.action in setOf("SIGNED_IN", "SIGNED_OUT")
                 "MSG" -> event.action == "MESSAGE_SENT"
                 "CALL" -> event.action == "CALL_STARTED"
                 "STATUS" -> event.action == "STATUS_POSTED"
+                "INVITE" -> event.action in setOf("INVITE_CREATED", "INVITE_ACCEPTED", "ADMIN_REVOKE_INVITE")
                 "MOD" -> event.action in setOf("ADMIN_MODERATION", "ADMIN_DISCONNECT")
-                "PRO" -> event.action in setOf("ADMIN_SUBSCRIPTION", "SUBSCRIPTION_SYNCED")
+                "PRO" -> event.action in setOf("ADMIN_SUBSCRIPTION", "SUBSCRIPTION_SYNCED", "GRANT_PROMOTIONAL_ACCESS")
                 "REPORT" -> event.action in setOf("REPORT_SUBMITTED", "ADMIN_REPORT")
                 "SYSTEM" -> event.action == "ADMIN_SYSTEM"
                 "PROFILE" -> event.action == "PROFILE_UPDATED"
@@ -239,6 +263,17 @@ fun SuperAdminScreen(
                 event.action.lowercase().contains(q) ||
                 event.detail.lowercase().contains(q)
             matchesTime && matchesFilter && matchesQuery
+        }
+    }
+
+    val filteredServerAudit = remember(backendSnapshot, searchQuery) {
+        val logs = backendSnapshot?.auditLogs.orEmpty()
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) logs else logs.filter {
+            it.action.lowercase().contains(q) ||
+                it.actorUid.lowercase().contains(q) ||
+                it.targetId.lowercase().contains(q) ||
+                it.detailsSummary.lowercase().contains(q)
         }
     }
 
@@ -260,103 +295,117 @@ fun SuperAdminScreen(
                 border = BorderStroke(1.dp, AdminGold.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
+                Column {
+                    Row(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(AdminGold.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AdminPanelSettings,
-                            contentDescription = null,
-                            tint = AdminGold,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AdminGold.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = AdminGold,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
 
-                    Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = adminName.ifBlank { "Super Admin" },
+                                    color = AdminTextPrimary,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = AdminGold.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, AdminGold.copy(alpha = 0.5f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = AdminGold,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "LOCKED",
+                                            color = AdminGold,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            val statusLabel = when {
+                                connectionStatus == FirebaseConnectionStatus.CONNECTED && backendSnapshot?.cloudFunctionsAvailable == false -> "RTDB Live Mode"
+                                connectionStatus == FirebaseConnectionStatus.CONNECTED -> "Live + Cloud Sync"
+                                connectionStatus == FirebaseConnectionStatus.CONNECTING -> "Connecting..."
+                                connectionStatus == FirebaseConnectionStatus.OFFLINE_STANDBY -> "Offline Standby"
+                                else -> "Disconnected"
+                            }
                             Text(
-                                text = adminName.ifBlank { "Super Admin" },
-                                color = AdminTextPrimary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = "${adminEmail.ifBlank { adminUid }} • $statusLabel",
+                                color = AdminTextSecondary,
+                                fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = AdminGold.copy(alpha = 0.18f),
-                                border = BorderStroke(1.dp, AdminGold.copy(alpha = 0.5f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = AdminGold,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = "LOCKED",
-                                        color = AdminGold,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        val statusLabel = when (connectionStatus) {
-                            FirebaseConnectionStatus.CONNECTED -> "Live Control Connected"
-                            FirebaseConnectionStatus.CONNECTING -> "Connecting..."
-                            FirebaseConnectionStatus.OFFLINE_STANDBY -> "Offline Standby"
-                            FirebaseConnectionStatus.DISCONNECTED -> "Disconnected"
+
+                        IconButton(onClick = {
+                            app.firebaseRelay.refreshSuperAdminDashboard()
+                            refreshBackend()
+                            Toast.makeText(context, "Syncing platform telemetry...", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh",
+                                tint = AdminCyan
+                            )
                         }
-                        Text(
-                            text = "${adminEmail.ifBlank { adminUid }} • $statusLabel",
-                            color = AdminTextSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
 
-                    IconButton(onClick = {
-                        app.firebaseRelay.refreshSuperAdminDashboard()
-                        Toast.makeText(context, "Refreshing Super Admin console...", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh",
-                            tint = AdminCyan
-                        )
+                        IconButton(onClick = { showSignOutConfirm = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Sign Out",
+                                tint = AdminRed
+                            )
+                        }
                     }
-
-                    IconButton(onClick = { showSignOutConfirm = true }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Sign Out",
-                            tint = AdminRed
+                    if (isSyncingBackend || isMutatingBackend) {
+                        LinearProgressIndicator(
+                            color = AdminCyan,
+                            trackColor = AdminBgTop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
                         )
                     }
                 }
             }
 
-            if (!dashboardError.isNullOrBlank()) {
+            val combinedError = dashboardError ?: backendError
+            if (!combinedError.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -365,89 +414,112 @@ fun SuperAdminScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = dashboardError!!,
+                        text = combinedError,
                         color = AdminRed,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else if (backendSnapshot?.cloudFunctionsAvailable == false) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AdminCyan.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, AdminCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "RTDB Live Mode • Cloud Functions not deployed on connect-cd680 yet. Users, Pro grants, Moderation, Reports, Invites, Live Activity & System Config are active.",
+                        color = AdminCyan,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(10.dp)
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // KPI Metrics Row
+            // Unified 6-KPI Strip (2 compact rows of 3)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AdminMetricCard(
-                    title = "Users",
-                    value = users.size.toString(),
+                    title = "Users ($onlineCount on)",
+                    value = mergedUsers.size.toString(),
                     icon = Icons.Default.Group,
                     accent = AdminGold,
                     modifier = Modifier.weight(1f)
                 )
                 AdminMetricCard(
-                    title = "Online",
-                    value = onlineCount.toString(),
-                    icon = Icons.Default.VerifiedUser,
-                    accent = AdminEmerald,
-                    modifier = Modifier.weight(1f)
-                )
-                AdminMetricCard(
-                    title = "Pro",
-                    value = activeProCount.toString(),
+                    title = "Paid Subs",
+                    value = paidUsersCount.toString(),
                     icon = Icons.Default.WorkspacePremium,
                     accent = AdminAmber,
                     modifier = Modifier.weight(1f)
                 )
                 AdminMetricCard(
-                    title = "Reports",
+                    title = "Est. MRR",
+                    value = formatInr(mrrValue),
+                    icon = Icons.Default.Payments,
+                    accent = AdminEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AdminMetricCard(
+                    title = "Open Reports",
                     value = openReportsCount.toString(),
                     icon = Icons.Default.Flag,
                     accent = if (openReportsCount > 0) AdminRed else AdminCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminMetricCard(
+                    title = "Active Invites",
+                    value = activeInvitesCount.toString(),
+                    icon = Icons.Default.Link,
+                    accent = AdminCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminMetricCard(
+                    title = "Online / Susp",
+                    value = "$onlineCount / $suspendedCount",
+                    icon = Icons.Default.VerifiedUser,
+                    accent = AdminEmerald,
                     modifier = Modifier.weight(1f)
                 )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 4-Tab Switcher
+            // Horizontally Scrollable 9-Tab Switcher
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AdminTabPill(
-                    label = "Users",
-                    selected = selectedTab == 0,
-                    accent = AdminGold,
-                    onClick = { selectedTab = 0 },
-                    modifier = Modifier.weight(1f)
-                )
+                AdminTabPill("Users", selectedTab == 0, AdminGold, { selectedTab = 0 })
+                AdminTabPill("Monetization", selectedTab == 1, AdminAmber, { selectedTab = 1 })
+                AdminTabPill("Subscriptions", selectedTab == 2, AdminEmerald, { selectedTab = 2 })
+                AdminTabPill("Business", selectedTab == 3, AdminEmerald, { selectedTab = 3 })
+                AdminTabPill("Ads", selectedTab == 4, AdminCyan, { selectedTab = 4 })
+                AdminTabPill("Invites", selectedTab == 5, AdminGold, { selectedTab = 5 })
                 AdminTabPill(
                     label = if (openReportsCount > 0) "Reports ($openReportsCount)" else "Reports",
-                    selected = selectedTab == 1,
+                    selected = selectedTab == 6,
                     accent = AdminRed,
-                    onClick = { selectedTab = 1 },
-                    modifier = Modifier.weight(1.1f)
+                    onClick = { selectedTab = 6 }
                 )
-                AdminTabPill(
-                    label = "Audit",
-                    selected = selectedTab == 2,
-                    accent = AdminCyan,
-                    onClick = { selectedTab = 2 },
-                    modifier = Modifier.weight(0.95f)
-                )
-                AdminTabPill(
-                    label = "System",
-                    selected = selectedTab == 3,
-                    accent = AdminEmerald,
-                    onClick = { selectedTab = 3 },
-                    modifier = Modifier.weight(1f)
-                )
+                AdminTabPill("Audit", selectedTab == 7, AdminCyan, { selectedTab = 7 })
+                AdminTabPill("System", selectedTab == 8, AdminEmerald, { selectedTab = 8 })
             }
 
-            if (selectedTab != 3) {
+            if (selectedTab in setOf(0, 5, 6, 7)) {
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = searchQuery,
@@ -455,9 +527,10 @@ fun SuperAdminScreen(
                     placeholder = {
                         Text(
                             text = when (selectedTab) {
-                                0 -> "Search users by name, email, phone, or UID..."
-                                1 -> "Search reports by user, reason, or details..."
-                                else -> "Search audit events by user, action, or detail..."
+                                0 -> "Search users by name, email, phone, handle, UID..."
+                                5 -> "Search invites by ID, inviter, UID, method..."
+                                6 -> "Search reports by user, reason, or details..."
+                                else -> "Search audit logs by user, action, target..."
                             },
                             color = AdminTextSecondary,
                             fontSize = 13.sp
@@ -498,17 +571,25 @@ fun SuperAdminScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val userChips = listOf(
-                            "ALL" to "All (${users.size})",
+                            "ALL" to "All (${mergedUsers.size})",
                             "ONLINE" to "Online ($onlineCount)",
-                            "PRO" to "Pro ($activeProCount)",
-                            "SUSPENDED" to "Suspended (${users.count { moderationStates[it.uid]?.isSuspended == true }})",
+                            "FREE" to "Free",
+                            "PLUS" to "Plus",
+                            "PRO" to "Pro",
+                            "BUSINESS" to "Business",
+                            "SUSPENDED" to "Suspended ($suspendedCount)",
                             "RESTRICTED" to "Restricted"
                         )
                         userChips.forEach { (key, label) ->
                             AdminFilterChipItem(
                                 label = label,
                                 selected = userFilter == key,
-                                accent = if (key == "PRO") AdminAmber else if (key == "SUSPENDED") AdminRed else AdminGold,
+                                accent = when (key) {
+                                    "PRO", "PLUS" -> AdminAmber
+                                    "BUSINESS" -> AdminEmerald
+                                    "SUSPENDED" -> AdminRed
+                                    else -> AdminGold
+                                },
                                 onClick = { userFilter = key }
                             )
                         }
@@ -517,7 +598,7 @@ fun SuperAdminScreen(
 
                     if (filteredUsers.isEmpty()) {
                         AdminEmptyState(
-                            title = if (users.isEmpty()) "No registered users found yet" else "No users match this filter",
+                            title = if (mergedUsers.isEmpty()) "No registered users found yet" else "No users match this filter",
                             subtitle = "Registered users appear automatically when they sign in to ZeroTrace."
                         )
                     } else {
@@ -529,10 +610,7 @@ fun SuperAdminScreen(
                             items(filteredUsers, key = { it.uid }) { user ->
                                 AdminUserCard(
                                     user = user,
-                                    subscription = subscriptions[user.uid],
-                                    moderation = moderationStates[user.uid],
-                                    stats = userStats[user.uid],
-                                    activityCount = activityEvents.count { it.uid == user.uid },
+                                    activityCount = effectiveActivity.count { it.uid == user.uid },
                                     onCopyUid = {
                                         clipboard?.setPrimaryClip(ClipData.newPlainText("UID", user.uid))
                                         Toast.makeText(context, "Copied UID", Toast.LENGTH_SHORT).show()
@@ -545,6 +623,202 @@ fun SuperAdminScreen(
                 }
 
                 1 -> {
+                    MonetizationAndPromosTab(
+                        snapshot = effectiveSnapshot,
+                        selectedRange = revenueRange,
+                        isBusy = isMutatingBackend,
+                        onChangeRange = { nextRange ->
+                            revenueRange = nextRange
+                            refreshBackend(nextRange)
+                        },
+                        onGrantPromo = { targetUid, tier, days, reason ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val res = backendClient.grantPromotionalAccess(targetUid, tier, days, reason)
+                                if (res.isSuccess) {
+                                    if (tier == "PRO") {
+                                        val targetName = mergedUsers.firstOrNull { it.uid == targetUid }?.name ?: "ZeroTrace User"
+                                        app.firebaseRelay.adminGrantOrUpdateSubscription(
+                                            targetUid = targetUid,
+                                            targetName = targetName,
+                                            plan = if (days >= 365) SubscriptionPlan.PRO_YEARLY else SubscriptionPlan.PRO_MONTHLY,
+                                            status = SubscriptionStatus.ACTIVE,
+                                            durationDays = days,
+                                            note = reason
+                                        )
+                                    }
+                                    isMutatingBackend = false
+                                    Toast.makeText(context, "Granted $tier access", Toast.LENGTH_SHORT).show()
+                                    refreshBackend()
+                                } else if (res.exceptionOrNull().isNotFound404() && tier == "PRO") {
+                                    val targetName = mergedUsers.firstOrNull { it.uid == targetUid }?.name ?: "ZeroTrace User"
+                                    val rtdbRes = app.firebaseRelay.adminGrantOrUpdateSubscription(
+                                        targetUid = targetUid,
+                                        targetName = targetName,
+                                        plan = if (days >= 365) SubscriptionPlan.PRO_YEARLY else SubscriptionPlan.PRO_MONTHLY,
+                                        status = SubscriptionStatus.ACTIVE,
+                                        durationDays = days,
+                                        note = reason
+                                    )
+                                    isMutatingBackend = false
+                                    Toast.makeText(
+                                        context,
+                                        if (rtdbRes.isSuccess) "Granted PRO access via RTDB" else "Error: ${rtdbRes.exceptionOrNull()?.message}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    if (rtdbRes.isSuccess) refreshBackend()
+                                } else {
+                                    isMutatingBackend = false
+                                    val msg = if (res.exceptionOrNull().isNotFound404()) {
+                                        "Cloud Functions not deployed on connect-cd680 (use PRO for RTDB mode)"
+                                    } else {
+                                        "Error: ${res.exceptionOrNull()?.message}"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        onRevokePromo = { grantId, reason ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val res = backendClient.revokePromotionalAccess(grantId = grantId, reason = reason)
+                                isMutatingBackend = false
+                                val msg = when {
+                                    res.isSuccess -> "Promotional grant revoked"
+                                    res.exceptionOrNull().isNotFound404() -> "Requires Cloud Functions deployed on connect-cd680"
+                                    else -> "Error: ${res.exceptionOrNull()?.message}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                if (res.isSuccess) refreshBackend()
+                            }
+                        }
+                    )
+                }
+
+                2 -> {
+                    SubscriptionsMenuControlTab(
+                        config = effectiveSystemConfig,
+                        users = mergedUsers,
+                        isBusy = isMutatingBackend,
+                        onSaveSubscriptionsMenuEnabled = { enabled ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val updatedConfig = effectiveSystemConfig.copy(subscriptionsMenuEnabled = enabled)
+                                val rtdbRes = app.firebaseRelay.adminUpdateSystemConfig(updatedConfig)
+                                val fnRes = backendClient.updateSystemConfig(updatedConfig)
+                                isMutatingBackend = false
+                                val ok = rtdbRes.isSuccess || fnRes.isSuccess
+                                Toast.makeText(
+                                    context,
+                                    if (ok) {
+                                        if (enabled) "Subscriptions menu enabled in app" else "Subscriptions menu disabled in app"
+                                    } else {
+                                        "Failed: ${rtdbRes.exceptionOrNull()?.message ?: fnRes.exceptionOrNull()?.message}"
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (ok) refreshBackend()
+                            }
+                        }
+                    )
+                }
+
+                3 -> {
+                    BusinessWorkspacesTab(
+                        businesses = effectiveSnapshot.businesses,
+                        cloudFunctionsAvailable = effectiveSnapshot.cloudFunctionsAvailable,
+                        isBusy = isMutatingBackend,
+                        onCreateBusiness = { ownerUid, name, category, description, supportEmail, isPublic, seatLimit ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val res = backendClient.createBusinessAccount(
+                                    ownerUid = ownerUid,
+                                    name = name,
+                                    category = category,
+                                    description = description,
+                                    supportEmail = supportEmail,
+                                    isPublic = isPublic,
+                                    seatLimit = seatLimit
+                                )
+                                isMutatingBackend = false
+                                val msg = when {
+                                    res.isSuccess -> "Business workspace created"
+                                    res.exceptionOrNull().isNotFound404() -> "Deploy Cloud Functions on connect-cd680 to provision Business Workspaces"
+                                    else -> "Error: ${res.exceptionOrNull()?.message}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (res.isSuccess) refreshBackend()
+                            }
+                        },
+                        onRemoveMember = { businessId, memberUid ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val res = backendClient.removeBusinessMember(businessId, memberUid)
+                                isMutatingBackend = false
+                                val msg = when {
+                                    res.isSuccess -> "Member removed & entitlements updated"
+                                    res.exceptionOrNull().isNotFound404() -> "Deploy Cloud Functions on connect-cd680 to manage Business seats"
+                                    else -> "Error: ${res.exceptionOrNull()?.message}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (res.isSuccess) refreshBackend()
+                            }
+                        }
+                    )
+                }
+
+                4 -> {
+                    AdMobControlsTab(
+                        adConfig = effectiveSnapshot.adConfig,
+                        cloudFunctionsAvailable = effectiveSnapshot.cloudFunctionsAvailable,
+                        isBusy = isMutatingBackend,
+                        onSaveAdConfig = { nextCfg ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val res = backendClient.updateAdConfiguration(nextCfg)
+                                isMutatingBackend = false
+                                val msg = when {
+                                    res.isSuccess -> "AdMob configuration published"
+                                    res.exceptionOrNull().isNotFound404() -> "Deploy Cloud Functions on connect-cd680 to publish AdMob configuration"
+                                    else -> "Error: ${res.exceptionOrNull()?.message}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (res.isSuccess) refreshBackend()
+                            }
+                        }
+                    )
+                }
+
+                5 -> {
+                    InvitesGrowthTab(
+                        invites = effectiveSnapshot.platformControl.invites,
+                        summary = effectiveSnapshot.platformControl.inviteSummary,
+                        searchQuery = searchQuery,
+                        isBusy = isMutatingBackend,
+                        onRevokeInvite = { tokenHash, reason ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val fnRes = backendClient.revokeInviteToken(tokenHash, reason)
+                                val finalRes = if (fnRes.isSuccess) {
+                                    Result.success(Unit)
+                                } else if (fnRes.exceptionOrNull().isNotFound404()) {
+                                    app.firebaseRelay.adminRevokeInviteToken(tokenHash, reason)
+                                } else {
+                                    Result.failure(fnRes.exceptionOrNull() ?: IllegalStateException("Failed to revoke invite"))
+                                }
+                                isMutatingBackend = false
+                                Toast.makeText(
+                                    context,
+                                    if (finalRes.isSuccess) "Invite token revoked" else "Error: ${finalRes.exceptionOrNull()?.message}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (finalRes.isSuccess) refreshBackend()
+                            }
+                        }
+                    )
+                }
+
+                6 -> {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -553,7 +827,7 @@ fun SuperAdminScreen(
                     ) {
                         val repChips = listOf(
                             "OPEN_ACTIVE" to "Needs Review ($openReportsCount)",
-                            "ALL" to "All (${reports.size})",
+                            "ALL" to "All (${effectiveReports.size})",
                             "OPEN" to "Open",
                             "UNDER_REVIEW" to "Under Review",
                             "RESOLVED" to "Resolved",
@@ -572,7 +846,7 @@ fun SuperAdminScreen(
 
                     if (filteredReports.isEmpty()) {
                         AdminEmptyState(
-                            title = if (reports.isEmpty()) "No user abuse reports submitted" else "No reports match this filter",
+                            title = if (effectiveReports.isEmpty()) "No user abuse reports submitted" else "No reports match this filter",
                             subtitle = "User-submitted message or contact reports appear here with explicit reporter consent."
                         )
                     } else {
@@ -591,123 +865,183 @@ fun SuperAdminScreen(
                     }
                 }
 
-                2 -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val actionChips = listOf(
-                            "ALL" to "All",
-                            "AUTH" to "Auth",
-                            "MSG" to "Messages",
-                            "CALL" to "Calls",
-                            "STATUS" to "Status",
-                            "PRO" to "Pro",
-                            "MOD" to "Moderation",
-                            "REPORT" to "Reports",
-                            "SYSTEM" to "System",
-                            "PROFILE" to "Profile",
-                            "SEARCH" to "Search"
-                        )
-                        actionChips.forEach { (key, label) ->
-                            AdminFilterChipItem(
-                                label = label,
-                                selected = activityFilter == key,
-                                accent = AdminCyan,
-                                onClick = { activityFilter = key }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
+                7 -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        AdminTabPill(
+                            label = "Live Activity (${filteredActivity.size})",
+                            selected = auditSubMode == 0,
+                            accent = AdminCyan,
+                            onClick = { auditSubMode = 0 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AdminTabPill(
+                            label = "Server Audit (${filteredServerAudit.size})",
+                            selected = auditSubMode == 1,
+                            accent = AdminGold,
+                            onClick = { auditSubMode = 1 },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (auditSubMode == 0) {
                         Row(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(
-                                "ALL" to "All Time",
-                                "1H" to "1h",
-                                "24H" to "24h",
-                                "7D" to "7d"
-                            ).forEach { (key, label) ->
+                            val actionChips = listOf(
+                                "ALL" to "All",
+                                "AUTH" to "Auth",
+                                "MSG" to "Messages",
+                                "CALL" to "Calls",
+                                "STATUS" to "Status",
+                                "INVITE" to "Invites",
+                                "PRO" to "Monetization",
+                                "MOD" to "Moderation",
+                                "REPORT" to "Reports",
+                                "SYSTEM" to "System",
+                                "PROFILE" to "Profile",
+                                "SEARCH" to "Search"
+                            )
+                            actionChips.forEach { (key, label) ->
                                 AdminFilterChipItem(
                                     label = label,
-                                    selected = timeWindowFilter == key,
-                                    accent = AdminGold,
-                                    onClick = { timeWindowFilter = key }
+                                    selected = activityFilter == key,
+                                    accent = AdminCyan,
+                                    onClick = { activityFilter = key }
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
-                        IconButton(onClick = {
-                            val json = buildAuditExportJson(filteredActivity)
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("ZeroTrace Audit Log", json))
-                            Toast.makeText(context, "Copied ${filteredActivity.size} audit events", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(Icons.Default.Download, contentDescription = "Copy Audit JSON", tint = AdminCyan)
-                        }
-
-                        IconButton(onClick = {
-                            val json = buildAuditExportJson(filteredActivity)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "ZeroTrace Super Admin Audit Export")
-                                putExtra(Intent.EXTRA_TEXT, json)
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Export Audit Log"))
-                        }) {
-                            Icon(Icons.Default.Share, contentDescription = "Share Audit Log", tint = AdminEmerald)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    if (filteredActivity.isEmpty()) {
-                        AdminEmptyState(
-                            title = if (activityEvents.isEmpty()) "No audit activity logged yet" else "No matching audit events",
-                            subtitle = "User actions and Super Admin control actions stream here in real time."
-                        )
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 20.dp),
-                            modifier = Modifier.fillMaxSize()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(filteredActivity, key = { it.id }) { event ->
-                                AdminActivityCard(event = event)
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    "ALL" to "All Time",
+                                    "1H" to "1h",
+                                    "24H" to "24h",
+                                    "7D" to "7d"
+                                ).forEach { (key, label) ->
+                                    AdminFilterChipItem(
+                                        label = label,
+                                        selected = timeWindowFilter == key,
+                                        accent = AdminGold,
+                                        onClick = { timeWindowFilter = key }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            IconButton(onClick = {
+                                val json = buildAuditExportJson(filteredActivity)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("ZeroTrace Audit Log", json))
+                                Toast.makeText(context, "Copied ${filteredActivity.size} audit events", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Icon(Icons.Default.Download, contentDescription = "Copy Audit JSON", tint = AdminCyan)
+                            }
+
+                            IconButton(onClick = {
+                                val json = buildAuditExportJson(filteredActivity)
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "ZeroTrace Super Admin Audit Export")
+                                    putExtra(Intent.EXTRA_TEXT, json)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Export Audit Log"))
+                            }) {
+                                Icon(Icons.Default.Share, contentDescription = "Share Audit Log", tint = AdminEmerald)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        if (filteredActivity.isEmpty()) {
+                            AdminEmptyState(
+                                title = if (effectiveActivity.isEmpty()) "No audit activity logged yet" else "No matching audit events",
+                                subtitle = "User actions and Super Admin control actions stream here in real time."
+                            )
+                        } else {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(bottom = 20.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(filteredActivity, key = { it.id }) { event ->
+                                    AdminActivityCard(event = event)
+                                }
+                            }
+                        }
+                    } else {
+                        if (filteredServerAudit.isEmpty()) {
+                            AdminEmptyState(
+                                title = "No server monetization audit entries yet",
+                                subtitle = "Promotional grants, AdMob updates, RBAC changes, and invite revocations are recorded here."
+                            )
+                        } else {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(bottom = 20.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(filteredServerAudit, key = { it.logId }) { item ->
+                                    AdminServerAuditCard(item = item)
+                                }
                             }
                         }
                     }
                 }
 
-                3 -> {
+                8 -> {
                     SystemControlsTab(
-                        config = systemConfig,
-                        users = users,
-                        subscriptions = subscriptions,
-                        moderationStates = moderationStates,
-                        reports = reports,
+                        config = effectiveSystemConfig,
+                        users = mergedUsers,
+                        reports = effectiveReports,
                         userStats = userStats,
+                        kpis = effectiveSnapshot.kpis,
+                        isBusy = isMutatingBackend,
                         onSaveConfig = { updatedConfig ->
                             scope.launch {
-                                val res = app.firebaseRelay.adminUpdateSystemConfig(updatedConfig)
+                                isMutatingBackend = true
+                                val rtdbRes = app.firebaseRelay.adminUpdateSystemConfig(updatedConfig)
+                                val fnRes = backendClient.updateSystemConfig(updatedConfig)
+                                isMutatingBackend = false
+                                val ok = rtdbRes.isSuccess || fnRes.isSuccess
                                 Toast.makeText(
                                     context,
-                                    if (res.isSuccess) "System configuration published" else "Failed: ${res.exceptionOrNull()?.message}",
+                                    if (ok) "System configuration published" else "Failed: ${rtdbRes.exceptionOrNull()?.message ?: fnRes.exceptionOrNull()?.message}",
                                     Toast.LENGTH_SHORT
                                 ).show()
+                                if (ok) refreshBackend()
+                            }
+                        },
+                        onSetAdminRole = { targetUid, role ->
+                            scope.launch {
+                                isMutatingBackend = true
+                                val res = backendClient.setAdminRole(targetUid, role)
+                                isMutatingBackend = false
+                                val msg = when {
+                                    res.isSuccess -> "Updated RBAC role ($role) for $targetUid"
+                                    res.exceptionOrNull().isNotFound404() -> "Deploy Cloud Functions on connect-cd680 to assign RBAC custom claims"
+                                    else -> "Error: ${res.exceptionOrNull()?.message}"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (res.isSuccess) refreshBackend()
                             }
                         }
                     )
@@ -716,22 +1050,29 @@ fun SuperAdminScreen(
         }
     }
 
-    // User Inspection, Pro Management & Moderation Sheet
+    // User Inspection, Verified Entitlements & Moderation Bottom Sheet
     inspectedUser?.let { selectedUser ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val currentSub = subscriptions[selectedUser.uid] ?: UserSubscription(uid = selectedUser.uid)
-        val currentMod = moderationStates[selectedUser.uid] ?: UserModerationState(uid = selectedUser.uid)
-        val stats = userStats[selectedUser.uid] ?: UserMetadataStats()
-        val userEvents = remember(activityEvents, selectedUser.uid) {
-            activityEvents.filter { it.uid == selectedUser.uid }
+        val liveUser = mergedUsers.firstOrNull { it.uid == selectedUser.uid } ?: selectedUser
+        val currentMod = moderationStates[liveUser.uid]
+        val stats = userStats[liveUser.uid] ?: UserMetadataStats(
+            messagesSentCount = liveUser.messagesSentCount,
+            callsStartedCount = liveUser.callsStartedCount,
+            statusesPostedCount = liveUser.statusesPostedCount,
+            reportsSubmittedCount = liveUser.reportsSubmittedCount,
+            lastActiveAt = liveUser.lastActiveAt
+        )
+        val userEvents = remember(effectiveActivity, liveUser.uid) {
+            effectiveActivity.filter { it.uid == liveUser.uid }
         }
 
-        var subNote by remember(selectedUser.uid, currentSub.note) { mutableStateOf(currentSub.note) }
-        var isSuspended by remember(selectedUser.uid, currentMod.isSuspended) { mutableStateOf(currentMod.isSuspended) }
-        var canSendMessages by remember(selectedUser.uid, currentMod.canSendMessages) { mutableStateOf(currentMod.canSendMessages) }
-        var canMakeCalls by remember(selectedUser.uid, currentMod.canMakeCalls) { mutableStateOf(currentMod.canMakeCalls) }
-        var canPostStatus by remember(selectedUser.uid, currentMod.canPostStatus) { mutableStateOf(currentMod.canPostStatus) }
-        var modReason by remember(selectedUser.uid, currentMod.reason) { mutableStateOf(currentMod.reason) }
+        var grantDurationDays by remember(liveUser.uid) { mutableIntStateOf(30) }
+        var grantReason by remember(liveUser.uid) { mutableStateOf("Super Admin Grant") }
+        var isSuspended by remember(liveUser.uid, liveUser.isSuspended) { mutableStateOf(currentMod?.isSuspended ?: liveUser.isSuspended) }
+        var canSendMessages by remember(liveUser.uid, liveUser.canSendMessages) { mutableStateOf(currentMod?.canSendMessages ?: liveUser.canSendMessages) }
+        var canMakeCalls by remember(liveUser.uid, liveUser.canMakeCalls) { mutableStateOf(currentMod?.canMakeCalls ?: liveUser.canMakeCalls) }
+        var canPostStatus by remember(liveUser.uid, liveUser.canPostStatus) { mutableStateOf(currentMod?.canPostStatus ?: liveUser.canPostStatus) }
+        var modReason by remember(liveUser.uid, liveUser.moderationReason) { mutableStateOf(currentMod?.reason ?: liveUser.moderationReason) }
         var isSaving by remember { mutableStateOf(false) }
 
         ModalBottomSheet(
@@ -748,23 +1089,23 @@ fun SuperAdminScreen(
                     .padding(bottom = 32.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AdminAvatarBadge(name = selectedUser.name, isOnline = selectedUser.isOnline)
+                    AdminAvatarBadge(name = liveUser.name, isOnline = liveUser.isOnline)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = selectedUser.name,
+                            text = liveUser.name,
                             color = AdminTextPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (selectedUser.isOnline) "ONLINE NOW" else "Last seen: ${formatAdminTimestamp(selectedUser.lastSeen)}",
-                            color = if (selectedUser.isOnline) AdminEmerald else AdminTextSecondary,
+                            text = if (liveUser.isOnline) "ONLINE NOW" else "Last seen: ${formatAdminTimestamp(liveUser.lastSeen)}",
+                            color = if (liveUser.isOnline) AdminEmerald else AdminTextSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    SubscriptionBadgePill(currentSub)
+                    TierBadgePill(tier = liveUser.tier, status = liveUser.status, source = liveUser.source)
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -779,17 +1120,19 @@ fun SuperAdminScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        AdminDetailRow("UID", selectedUser.uid, monospace = true)
-                        AdminDetailRow("ZeroTrace ID", selectedUser.connectId.ifBlank { "—" })
-                        AdminDetailRow("Email", selectedUser.email.ifBlank { "—" })
-                        AdminDetailRow("Mobile", selectedUser.phoneNumber.ifBlank { "—" })
-                        AdminDetailRow("Bio", selectedUser.statusMessage.ifBlank { "—" })
+                        AdminDetailRow("UID", liveUser.uid, monospace = true)
+                        AdminDetailRow("ZeroTrace ID", liveUser.connectId.ifBlank { liveUser.username.ifBlank { "—" } })
+                        AdminDetailRow("Email", liveUser.email.ifBlank { "—" })
+                        AdminDetailRow("Mobile", liveUser.phoneNumber.ifBlank { "—" })
+                        AdminDetailRow("Bio", liveUser.statusMessage.ifBlank { "—" })
+                        if (liveUser.businessId.isNotBlank()) {
+                            AdminDetailRow("Business", "${liveUser.businessId} (${liveUser.businessRole})")
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Per-User Metadata Counts
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = AdminCardElevated,
@@ -826,7 +1169,7 @@ fun SuperAdminScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Pro Subscription Management
+                // Verified Entitlement & Promotional Tier Management
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = AdminCardElevated,
@@ -841,148 +1184,162 @@ fun SuperAdminScreen(
                             Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = AdminAmber, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Pro Subscription Management",
+                                text = "Verified Subscription & Promo Access",
                                 color = AdminAmber,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        AdminDetailRow("Plan", currentSub.plan.label)
-                        AdminDetailRow("Status", currentSub.status.label)
-                        AdminDetailRow("Source", currentSub.source.label)
-                        AdminDetailRow(
-                            "Expires",
-                            if (currentSub.expiresAt > 0L) formatFullDate(currentSub.expiresAt) else "—"
-                        )
+                        AdminDetailRow("Tier / Status", "${liveUser.tier} (${liveUser.status})")
+                        AdminDetailRow("Source", liveUser.source)
+                        AdminDetailRow("Ad-Free", if (liveUser.adFree) "Yes" else "No")
+                        AdminDetailRow("Expires", if (liveUser.expiresAt > 0L) formatFullDate(liveUser.expiresAt) else "—")
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(30 to "30d", 90 to "90d", 365 to "365d", 0 to "Unlimited").forEach { (days, lbl) ->
+                                AdminFilterChipItem(lbl, grantDurationDays == days, AdminGold) {
+                                    grantDurationDays = days
+                                }
+                            }
+                        }
 
                         OutlinedTextField(
-                            value = subNote,
-                            onValueChange = { subNote = it },
-                            label = { Text("Subscription Admin Note", fontSize = 12.sp) },
+                            value = grantReason,
+                            onValueChange = { grantReason = it },
+                            label = { Text("Promo / Audit Note", fontSize = 12.sp) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
                             colors = adminTextFieldColors(),
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = !isSaving,
                                 onClick = {
                                     isSaving = true
                                     scope.launch {
-                                        val res = app.firebaseRelay.adminGrantOrUpdateSubscription(
-                                            targetUid = selectedUser.uid,
-                                            targetName = selectedUser.name,
-                                            plan = SubscriptionPlan.PRO_MONTHLY,
-                                            status = SubscriptionStatus.ACTIVE,
-                                            durationDays = 30,
-                                            note = subNote
+                                        val res = backendClient.grantPromotionalAccess(
+                                            targetUid = liveUser.uid,
+                                            tier = "PLUS",
+                                            durationDays = grantDurationDays,
+                                            reason = grantReason
                                         )
                                         isSaving = false
-                                        Toast.makeText(
-                                            context,
-                                            if (res.isSuccess) "Granted Pro Monthly (30d)" else "Error: ${res.exceptionOrNull()?.message}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        val msg = when {
+                                            res.isSuccess -> "Granted PLUS (${if (grantDurationDays == 0) "Unlimited" else "${grantDurationDays}d"})"
+                                            res.exceptionOrNull().isNotFound404() -> "Cloud Functions not deployed on connect-cd680 (use Grant Pro for RTDB mode)"
+                                            else -> "Error: ${res.exceptionOrNull()?.message}"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        if (res.isSuccess) refreshBackend()
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AdminGold, contentColor = Color.White),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Grant Monthly", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Grant Plus", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                             Button(
                                 enabled = !isSaving,
                                 onClick = {
                                     isSaving = true
                                     scope.launch {
-                                        val res = app.firebaseRelay.adminGrantOrUpdateSubscription(
-                                            targetUid = selectedUser.uid,
-                                            targetName = selectedUser.name,
-                                            plan = SubscriptionPlan.PRO_YEARLY,
+                                        val fnRes = backendClient.grantPromotionalAccess(
+                                            targetUid = liveUser.uid,
+                                            tier = "PRO",
+                                            durationDays = grantDurationDays,
+                                            reason = grantReason
+                                        )
+                                        val rtdbRes = app.firebaseRelay.adminGrantOrUpdateSubscription(
+                                            targetUid = liveUser.uid,
+                                            targetName = liveUser.name,
+                                            plan = if (grantDurationDays >= 365) SubscriptionPlan.PRO_YEARLY else SubscriptionPlan.PRO_MONTHLY,
                                             status = SubscriptionStatus.ACTIVE,
-                                            durationDays = 365,
-                                            note = subNote
+                                            durationDays = grantDurationDays,
+                                            note = grantReason
                                         )
                                         isSaving = false
-                                        Toast.makeText(
-                                            context,
-                                            if (res.isSuccess) "Granted Pro Yearly (365d)" else "Error: ${res.exceptionOrNull()?.message}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        val durationLabel = if (grantDurationDays == 0) "Unlimited" else "${grantDurationDays}d"
+                                        val msg = when {
+                                            fnRes.isSuccess -> "Granted PRO ($durationLabel)"
+                                            rtdbRes.isSuccess && fnRes.exceptionOrNull().isNotFound404() -> "Granted PRO ($durationLabel) via RTDB"
+                                            rtdbRes.isSuccess -> "Synced RTDB (${fnRes.exceptionOrNull()?.message})"
+                                            else -> "Error: ${rtdbRes.exceptionOrNull()?.message}"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        refreshBackend()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AdminAmber, contentColor = Color(0xFF061426)),
+                                colors = ButtonDefaults.buttonColors(containerColor = AdminAmber, contentColor = AdminBgTop),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Grant Yearly", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Grant Pro", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
                                 enabled = !isSaving,
                                 onClick = {
                                     isSaving = true
                                     scope.launch {
-                                        val res = app.firebaseRelay.adminGrantOrUpdateSubscription(
-                                            targetUid = selectedUser.uid,
-                                            targetName = selectedUser.name,
-                                            plan = SubscriptionPlan.FREE,
-                                            status = SubscriptionStatus.ACTIVE,
-                                            durationDays = 0,
-                                            note = subNote
+                                        val res = backendClient.grantPromotionalAccess(
+                                            targetUid = liveUser.uid,
+                                            tier = "BUSINESS",
+                                            durationDays = grantDurationDays,
+                                            reason = grantReason
                                         )
                                         isSaving = false
-                                        Toast.makeText(
-                                            context,
-                                            if (res.isSuccess) "Reset to Free Tier" else "Error: ${res.exceptionOrNull()?.message}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        val msg = when {
+                                            res.isSuccess -> "Granted BUSINESS"
+                                            res.exceptionOrNull().isNotFound404() -> "Cloud Functions not deployed on connect-cd680 (use Grant Pro for RTDB mode)"
+                                            else -> "Error: ${res.exceptionOrNull()?.message}"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        if (res.isSuccess) refreshBackend()
                                     }
                                 },
-                                border = BorderStroke(1.dp, AdminBorder),
+                                colors = ButtonDefaults.buttonColors(containerColor = AdminEmerald, contentColor = AdminBgTop),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Set Free", color = AdminTextPrimary, fontSize = 12.sp)
+                                Text("Grant Business", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 enabled = !isSaving,
                                 onClick = {
                                     isSaving = true
                                     scope.launch {
-                                        val targetPlan = if (currentSub.plan == SubscriptionPlan.FREE) {
-                                            SubscriptionPlan.PRO_MONTHLY
-                                        } else {
-                                            currentSub.plan
-                                        }
-                                        val res = app.firebaseRelay.adminGrantOrUpdateSubscription(
-                                            targetUid = selectedUser.uid,
-                                            targetName = selectedUser.name,
-                                            plan = targetPlan,
-                                            status = SubscriptionStatus.REVOKED,
+                                        val fnRes = backendClient.revokePromotionalAccess(
+                                            targetUid = liveUser.uid,
+                                            reason = grantReason.ifBlank { "Revoked by Super Admin" }
+                                        )
+                                        val rtdbRes = app.firebaseRelay.adminGrantOrUpdateSubscription(
+                                            targetUid = liveUser.uid,
+                                            targetName = liveUser.name,
+                                            plan = SubscriptionPlan.FREE,
+                                            status = SubscriptionStatus.ACTIVE,
                                             durationDays = 0,
-                                            note = subNote.ifBlank { "Revoked by Super Admin" }
+                                            note = grantReason
                                         )
                                         isSaving = false
-                                        Toast.makeText(
-                                            context,
-                                            if (res.isSuccess) "Subscription revoked" else "Error: ${res.exceptionOrNull()?.message}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        val msg = when {
+                                            fnRes.isSuccess -> "Promotional grants revoked / reset to Free"
+                                            rtdbRes.isSuccess && fnRes.exceptionOrNull().isNotFound404() -> "Reset to Free via RTDB"
+                                            rtdbRes.isSuccess -> "Reset RTDB (${fnRes.exceptionOrNull()?.message})"
+                                            else -> "Error: ${rtdbRes.exceptionOrNull()?.message}"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        refreshBackend()
                                     }
                                 },
                                 border = BorderStroke(1.dp, AdminRed.copy(alpha = 0.6f)),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Revoke Pro", color = AdminRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Revoke Promo", color = AdminRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1037,24 +1394,35 @@ fun SuperAdminScreen(
                                 onClick = {
                                     isSaving = true
                                     scope.launch {
-                                        val res = app.firebaseRelay.adminUpdateModeration(
-                                            targetUid = selectedUser.uid,
-                                            targetName = selectedUser.name,
+                                        val rtdbRes = app.firebaseRelay.adminUpdateModeration(
+                                            targetUid = liveUser.uid,
+                                            targetName = liveUser.name,
                                             isSuspended = isSuspended,
                                             canSendMessages = canSendMessages,
                                             canMakeCalls = canMakeCalls,
                                             canPostStatus = canPostStatus,
                                             reason = modReason
                                         )
+                                        backendClient.updateUserModeration(
+                                            targetUid = liveUser.uid,
+                                            targetName = liveUser.name,
+                                            isSuspended = isSuspended,
+                                            canSendMessages = canSendMessages,
+                                            canMakeCalls = canMakeCalls,
+                                            canPostStatus = canPostStatus,
+                                            forceDisconnect = false,
+                                            reason = modReason
+                                        )
                                         isSaving = false
                                         Toast.makeText(
                                             context,
-                                            if (res.isSuccess) "Moderation updated" else "Error: ${res.exceptionOrNull()?.message}",
+                                            if (rtdbRes.isSuccess) "Moderation updated" else "Error: ${rtdbRes.exceptionOrNull()?.message}",
                                             Toast.LENGTH_SHORT
                                         ).show()
+                                        refreshBackend()
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AdminEmerald, contentColor = Color(0xFF061426)),
+                                colors = ButtonDefaults.buttonColors(containerColor = AdminEmerald, contentColor = AdminBgTop),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Text("Save Moderation", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1064,17 +1432,29 @@ fun SuperAdminScreen(
                                 onClick = {
                                     isSaving = true
                                     scope.launch {
-                                        val res = app.firebaseRelay.adminForceDisconnectUser(
-                                            targetUid = selectedUser.uid,
-                                            targetName = selectedUser.name,
-                                            reason = modReason.ifBlank { "Session disconnected by Super Admin" }
+                                        val finalReason = modReason.ifBlank { "Session disconnected by Super Admin" }
+                                        val rtdbRes = app.firebaseRelay.adminForceDisconnectUser(
+                                            targetUid = liveUser.uid,
+                                            targetName = liveUser.name,
+                                            reason = finalReason
+                                        )
+                                        backendClient.updateUserModeration(
+                                            targetUid = liveUser.uid,
+                                            targetName = liveUser.name,
+                                            isSuspended = isSuspended,
+                                            canSendMessages = canSendMessages,
+                                            canMakeCalls = canMakeCalls,
+                                            canPostStatus = canPostStatus,
+                                            forceDisconnect = true,
+                                            reason = finalReason
                                         )
                                         isSaving = false
                                         Toast.makeText(
                                             context,
-                                            if (res.isSuccess) "Force-disconnect signal sent" else "Error: ${res.exceptionOrNull()?.message}",
+                                            if (rtdbRes.isSuccess) "Force-disconnect signal sent" else "Error: ${rtdbRes.exceptionOrNull()?.message}",
                                             Toast.LENGTH_SHORT
                                         ).show()
+                                        refreshBackend()
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AdminRed, contentColor = Color.White),
@@ -1218,6 +1598,7 @@ fun SuperAdminScreen(
                                     status = ReportStatus.UNDER_REVIEW,
                                     adminNotes = adminNotes
                                 )
+                                backendClient.updateAbuseReport(report.id, ReportStatus.UNDER_REVIEW.name, adminNotes)
                                 isUpdating = false
                                 if (res.isSuccess) inspectedReport = null
                                 Toast.makeText(
@@ -1225,6 +1606,7 @@ fun SuperAdminScreen(
                                     if (res.isSuccess) "Marked Under Review" else "Error: ${res.exceptionOrNull()?.message}",
                                     Toast.LENGTH_SHORT
                                 ).show()
+                                refreshBackend()
                             }
                         },
                         border = BorderStroke(1.dp, AdminAmber),
@@ -1242,6 +1624,7 @@ fun SuperAdminScreen(
                                     status = ReportStatus.RESOLVED,
                                     adminNotes = adminNotes
                                 )
+                                backendClient.updateAbuseReport(report.id, ReportStatus.RESOLVED.name, adminNotes)
                                 isUpdating = false
                                 if (res.isSuccess) inspectedReport = null
                                 Toast.makeText(
@@ -1249,9 +1632,10 @@ fun SuperAdminScreen(
                                     if (res.isSuccess) "Report Resolved" else "Error: ${res.exceptionOrNull()?.message}",
                                     Toast.LENGTH_SHORT
                                 ).show()
+                                refreshBackend()
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AdminEmerald, contentColor = Color(0xFF061426)),
+                        colors = ButtonDefaults.buttonColors(containerColor = AdminEmerald, contentColor = AdminBgTop),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Resolve", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1266,6 +1650,7 @@ fun SuperAdminScreen(
                                     status = ReportStatus.DISMISSED,
                                     adminNotes = adminNotes
                                 )
+                                backendClient.updateAbuseReport(report.id, ReportStatus.DISMISSED.name, adminNotes)
                                 isUpdating = false
                                 if (res.isSuccess) inspectedReport = null
                                 Toast.makeText(
@@ -1273,6 +1658,7 @@ fun SuperAdminScreen(
                                     if (res.isSuccess) "Report Dismissed" else "Error: ${res.exceptionOrNull()?.message}",
                                     Toast.LENGTH_SHORT
                                 ).show()
+                                refreshBackend()
                             }
                         },
                         border = BorderStroke(1.dp, AdminBorder),
@@ -1300,6 +1686,7 @@ fun SuperAdminScreen(
                                 isUpdating = true
                                 scope.launch {
                                     val existing = moderationStates[report.reportedUid] ?: UserModerationState(uid = report.reportedUid)
+                                    val reason = "Messaging restricted following report: ${report.reason}"
                                     val res = app.firebaseRelay.adminUpdateModeration(
                                         targetUid = report.reportedUid,
                                         targetName = report.reportedName,
@@ -1307,7 +1694,17 @@ fun SuperAdminScreen(
                                         canSendMessages = false,
                                         canMakeCalls = existing.canMakeCalls,
                                         canPostStatus = existing.canPostStatus,
-                                        reason = "Messaging restricted following report: ${report.reason}"
+                                        reason = reason
+                                    )
+                                    backendClient.updateUserModeration(
+                                        targetUid = report.reportedUid,
+                                        targetName = report.reportedName,
+                                        isSuspended = existing.isSuspended,
+                                        canSendMessages = false,
+                                        canMakeCalls = existing.canMakeCalls,
+                                        canPostStatus = existing.canPostStatus,
+                                        forceDisconnect = false,
+                                        reason = reason
                                     )
                                     isUpdating = false
                                     Toast.makeText(
@@ -1315,6 +1712,7 @@ fun SuperAdminScreen(
                                         if (res.isSuccess) "Messaging restricted for ${report.reportedName}" else "Failed",
                                         Toast.LENGTH_SHORT
                                     ).show()
+                                    refreshBackend()
                                 }
                             },
                             border = BorderStroke(1.dp, AdminAmber.copy(alpha = 0.6f)),
@@ -1328,6 +1726,7 @@ fun SuperAdminScreen(
                                 isUpdating = true
                                 scope.launch {
                                     val existing = moderationStates[report.reportedUid] ?: UserModerationState(uid = report.reportedUid)
+                                    val reason = "Suspended following abuse report: ${report.reason}"
                                     val res = app.firebaseRelay.adminUpdateModeration(
                                         targetUid = report.reportedUid,
                                         targetName = report.reportedName,
@@ -1335,7 +1734,17 @@ fun SuperAdminScreen(
                                         canSendMessages = existing.canSendMessages,
                                         canMakeCalls = existing.canMakeCalls,
                                         canPostStatus = existing.canPostStatus,
-                                        reason = "Suspended following abuse report: ${report.reason}"
+                                        reason = reason
+                                    )
+                                    backendClient.updateUserModeration(
+                                        targetUid = report.reportedUid,
+                                        targetName = report.reportedName,
+                                        isSuspended = true,
+                                        canSendMessages = existing.canSendMessages,
+                                        canMakeCalls = existing.canMakeCalls,
+                                        canPostStatus = existing.canPostStatus,
+                                        forceDisconnect = true,
+                                        reason = reason
                                     )
                                     isUpdating = false
                                     Toast.makeText(
@@ -1343,6 +1752,7 @@ fun SuperAdminScreen(
                                         if (res.isSuccess) "Suspended ${report.reportedName}" else "Failed",
                                         Toast.LENGTH_SHORT
                                     ).show()
+                                    refreshBackend()
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AdminRed, contentColor = Color.White),
@@ -1353,23 +1763,16 @@ fun SuperAdminScreen(
                     }
                     TextButton(
                         onClick = {
-                            val match = users.firstOrNull { it.uid == report.reportedUid }
-                                ?: AdminRegisteredUser(
+                            val match = mergedUsers.firstOrNull { it.uid == report.reportedUid }
+                                ?: AdminPlatformUser(
                                     uid = report.reportedUid,
-                                    name = report.reportedName,
-                                    email = "",
-                                    phoneNumber = "",
-                                    connectId = "",
-                                    statusMessage = "",
-                                    avatarSeed = report.reportedUid,
-                                    isOnline = false,
-                                    lastSeen = 0L
+                                    name = report.reportedName
                                 )
                             inspectedReport = null
                             inspectedUser = match
                         }
                     ) {
-                        Text("Open Full User Profile & Pro Controls", color = AdminGold, fontSize = 12.sp)
+                        Text("Open Full User Profile & Monetization Controls", color = AdminGold, fontSize = 12.sp)
                     }
                 }
             }
@@ -1403,819 +1806,4 @@ fun SuperAdminScreen(
             }
         )
     }
-}
-
-@Composable
-private fun SystemControlsTab(
-    config: SystemConfig,
-    users: List<AdminRegisteredUser>,
-    subscriptions: Map<String, UserSubscription>,
-    moderationStates: Map<String, UserModerationState>,
-    reports: List<AbuseReport>,
-    userStats: Map<String, UserMetadataStats>,
-    onSaveConfig: (SystemConfig) -> Unit
-) {
-    var maintenanceMode by remember { mutableStateOf(config.maintenanceMode) }
-    var maintenanceMessage by remember { mutableStateOf(config.maintenanceMessage) }
-    var announcementText by remember { mutableStateOf(config.announcementText) }
-    var announcementLevel by remember { mutableStateOf(config.announcementLevel) }
-    var requireProForApp by remember { mutableStateOf(config.requireProForApp) }
-
-    LaunchedEffect(config) {
-        maintenanceMode = config.maintenanceMode
-        maintenanceMessage = config.maintenanceMessage
-        announcementText = config.announcementText
-        announcementLevel = config.announcementLevel
-        requireProForApp = config.requireProForApp
-    }
-
-    val proMonthlyCount = remember(users, subscriptions) {
-        users.count { val s = subscriptions[it.uid]; s?.isProActive() == true && s.plan == SubscriptionPlan.PRO_MONTHLY }
-    }
-    val proYearlyCount = remember(users, subscriptions) {
-        users.count { val s = subscriptions[it.uid]; s?.isProActive() == true && s.plan == SubscriptionPlan.PRO_YEARLY }
-    }
-    val suspendedCount = remember(moderationStates) {
-        moderationStates.values.count { it.isSuspended }
-    }
-    val totalMsgs = remember(userStats) { userStats.values.sumOf { it.messagesSentCount } }
-    val totalCalls = remember(userStats) { userStats.values.sumOf { it.callsStartedCount } }
-    val totalStatuses = remember(userStats) { userStats.values.sumOf { it.statusesPostedCount } }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AdminCardBg,
-            border = BorderStroke(1.dp, AdminBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Settings, contentDescription = null, tint = AdminEmerald, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "App Access & Maintenance Controls",
-                        color = AdminTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                AdminSwitchRow(
-                    label = "Maintenance Mode (Lock Regular Users)",
-                    checked = maintenanceMode,
-                    accent = AdminRed,
-                    onCheckedChange = { maintenanceMode = it }
-                )
-
-                OutlinedTextField(
-                    value = maintenanceMessage,
-                    onValueChange = { maintenanceMessage = it },
-                    label = { Text("Maintenance Banner Message", fontSize = 12.sp) },
-                    minLines = 2,
-                    maxLines = 3,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = adminTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                HorizontalDivider(color = AdminBorder)
-
-                AdminSwitchRow(
-                    label = "Require Pro (Monthly/Yearly) for App Access",
-                    checked = requireProForApp,
-                    accent = AdminAmber,
-                    onCheckedChange = { requireProForApp = it }
-                )
-                Text(
-                    text = "When enabled, users without an active Monthly or Yearly Pro subscription see the full-screen Pro paywall upon sign-in. When disabled, Pro gates apply to premium features (Vault, Video Calls, Disappearing Timers, Live Text, Themes).",
-                    color = AdminTextSecondary,
-                    fontSize = 11.5.sp
-                )
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AdminCardBg,
-            border = BorderStroke(1.dp, AdminBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Global Announcement Banner",
-                        color = AdminTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (announcementText.isNotBlank()) {
-                        TextButton(onClick = { announcementText = "" }) {
-                            Text("Clear", color = AdminRed, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = announcementText,
-                    onValueChange = { announcementText = it },
-                    placeholder = { Text("Leave blank to hide global banner...", color = AdminTextSecondary, fontSize = 12.sp) },
-                    minLines = 2,
-                    maxLines = 3,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = adminTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AnnouncementLevel.entries.forEach { level ->
-                        val active = announcementLevel == level
-                        val accent = when (level) {
-                            AnnouncementLevel.INFO -> AdminCyan
-                            AnnouncementLevel.WARNING -> AdminAmber
-                            AnnouncementLevel.CRITICAL -> AdminRed
-                        }
-                        AdminFilterChipItem(
-                            label = level.label,
-                            selected = active,
-                            accent = accent,
-                            onClick = { announcementLevel = level }
-                        )
-                    }
-                }
-            }
-        }
-
-        Button(
-            onClick = {
-                onSaveConfig(
-                    config.copy(
-                        maintenanceMode = maintenanceMode,
-                        maintenanceMessage = maintenanceMessage,
-                        announcementText = announcementText,
-                        announcementLevel = announcementLevel,
-                        requireProForApp = requireProForApp
-                    )
-                )
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = AdminEmerald, contentColor = Color(0xFF061426)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Text("Publish System Configuration", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        }
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AdminCardBg,
-            border = BorderStroke(1.dp, AdminBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Platform Telemetry Summary",
-                    color = AdminGold,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                AdminDetailRow("Active Pro Monthly", proMonthlyCount.toString())
-                AdminDetailRow("Active Pro Yearly", proYearlyCount.toString())
-                AdminDetailRow("Suspended Accounts", suspendedCount.toString())
-                AdminDetailRow("Total Abuse Reports", reports.size.toString())
-                AdminDetailRow("Total Messages Relayed", totalMsgs.toString())
-                AdminDetailRow("Total Calls Initiated", totalCalls.toString())
-                AdminDetailRow("Total Statuses Posted", totalStatuses.toString())
-                if (config.updatedAt > 0L) {
-                    AdminDetailRow("Last Config Update", formatFullDate(config.updatedAt))
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun AdminMetricCard(
-    title: String,
-    value: String,
-    icon: ImageVector,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = AdminCardBg,
-        border = BorderStroke(1.dp, AdminBorder),
-        modifier = modifier
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = title,
-                    color = AdminTextSecondary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = value,
-                color = AdminTextPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-        }
-    }
-}
-
-@Composable
-private fun AdminTabPill(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) accent.copy(alpha = 0.16f) else AdminCardBg,
-        border = BorderStroke(1.dp, if (selected) accent.copy(alpha = 0.65f) else AdminBorder),
-        modifier = modifier.clickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                color = if (selected) accent else AdminTextSecondary,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun AdminFilterChipItem(
-    label: String,
-    selected: Boolean,
-    accent: Color,
-    onClick: () -> Unit
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = {
-            Text(
-                text = label,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
-        },
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = AdminCardBg,
-            labelColor = AdminTextSecondary,
-            selectedContainerColor = accent.copy(alpha = 0.2f),
-            selectedLabelColor = accent
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = AdminBorder,
-            selectedBorderColor = accent.copy(alpha = 0.6f)
-        )
-    )
-}
-
-@Composable
-private fun AdminAvatarBadge(name: String, isOnline: Boolean) {
-    val initials = remember(name) {
-        name.trim()
-            .split(" ")
-            .filter { it.isNotBlank() }
-            .take(2)
-            .joinToString("") { it.first().uppercase() }
-            .ifBlank { "U" }
-    }
-    Box(modifier = Modifier.size(44.dp)) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(AdminCardElevated),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initials,
-                color = AdminGold,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(12.dp)
-                .align(Alignment.BottomEnd)
-                .clip(CircleShape)
-                .background(if (isOnline) AdminEmerald else Color(0xFF64748B))
-        )
-    }
-}
-
-@Composable
-private fun SubscriptionBadgePill(subscription: UserSubscription?) {
-    val sub = subscription ?: UserSubscription()
-    val (label, color) = when {
-        sub.status == SubscriptionStatus.REVOKED -> "REVOKED" to AdminRed
-        sub.isProActive() && sub.plan == SubscriptionPlan.PRO_YEARLY -> "PRO YEARLY" to AdminAmber
-        sub.isProActive() && sub.plan == SubscriptionPlan.PRO_MONTHLY -> "PRO MONTHLY" to AdminGold
-        sub.plan != SubscriptionPlan.FREE && !sub.isProActive() -> "EXPIRED" to AdminTextSecondary
-        else -> "FREE" to AdminTextSecondary
-    }
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.4f))
-    ) {
-        Text(
-            text = label,
-            color = color,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun ReportStatusBadge(status: ReportStatus) {
-    val color = when (status) {
-        ReportStatus.OPEN -> AdminRed
-        ReportStatus.UNDER_REVIEW -> AdminAmber
-        ReportStatus.RESOLVED -> AdminEmerald
-        ReportStatus.DISMISSED -> AdminTextSecondary
-    }
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
-    ) {
-        Text(
-            text = status.label.uppercase(),
-            color = color,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-        )
-    }
-}
-
-@Composable
-private fun AdminUserCard(
-    user: AdminRegisteredUser,
-    subscription: UserSubscription?,
-    moderation: UserModerationState?,
-    stats: UserMetadataStats?,
-    activityCount: Int,
-    onCopyUid: () -> Unit,
-    onInspect: () -> Unit
-) {
-    val isSuspended = moderation?.isSuspended == true
-    val isRestricted = moderation != null && (!moderation.canSendMessages || !moderation.canMakeCalls || !moderation.canPostStatus)
-    val borderColor = when {
-        isSuspended -> AdminRed.copy(alpha = 0.6f)
-        user.isOnline -> AdminEmerald.copy(alpha = 0.35f)
-        else -> AdminBorder
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = AdminCardBg,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onInspect)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AdminAvatarBadge(name = user.name, isOnline = user.isOnline)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = user.name,
-                            color = AdminTextPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        SubscriptionBadgePill(subscription)
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = if (user.isOnline) "ONLINE • $activityCount events"
-                            else "Seen ${formatAdminTimestamp(user.lastSeen)} • $activityCount events",
-                            color = if (user.isOnline) AdminEmerald else AdminTextSecondary,
-                            fontSize = 11.sp
-                        )
-                        if (isSuspended) {
-                            Surface(
-                                shape = RoundedCornerShape(5.dp),
-                                color = AdminRed.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "SUSPENDED",
-                                    color = AdminRed,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
-                        } else if (isRestricted) {
-                            Surface(
-                                shape = RoundedCornerShape(5.dp),
-                                color = AdminAmber.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "RESTRICTED",
-                                    color = AdminAmber,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                IconButton(onClick = onCopyUid) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy UID",
-                        tint = AdminTextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = AdminBorder)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (user.email.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Email, contentDescription = null, tint = AdminCyan, modifier = Modifier.size(13.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = user.email, color = AdminTextPrimary, fontSize = 12.sp)
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-            }
-            if (user.phoneNumber.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Phone, contentDescription = null, tint = AdminEmerald, modifier = Modifier.size(13.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = user.phoneNumber, color = AdminTextPrimary, fontSize = 12.sp)
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-            }
-            Text(
-                text = "UID: ${user.uid}",
-                color = AdminTextSecondary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (stats != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Msgs: ${stats.messagesSentCount} • Calls: ${stats.callsStartedCount} • Statuses: ${stats.statusesPostedCount} • Reports: ${stats.reportsSubmittedCount}",
-                    color = AdminCyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminReportCard(
-    report: AbuseReport,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = AdminCardBg,
-        border = BorderStroke(
-            1.dp,
-            if (report.status == ReportStatus.OPEN) AdminRed.copy(alpha = 0.5f) else AdminBorder
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ReportStatusBadge(report.status)
-                Text(
-                    text = formatAdminTimestamp(report.createdAt),
-                    color = AdminTextSecondary,
-                    fontSize = 11.sp
-                )
-            }
-            Text(
-                text = "Reported: ${report.reportedName}  •  Reason: ${report.reason}",
-                color = AdminTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "Submitted by ${report.reporterName}",
-                color = AdminTextSecondary,
-                fontSize = 12.sp
-            )
-            if (report.details.isNotBlank()) {
-                Text(
-                    text = report.details,
-                    color = AdminTextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (report.messagePreview.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = AdminCardElevated,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "\"${report.messagePreview}\"",
-                        color = AdminTextPrimary,
-                        fontSize = 11.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(8.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminActivityCard(event: AdminActivityEvent) {
-    val badgeColor = when (event.action) {
-        "SIGNED_IN" -> AdminEmerald
-        "SIGNED_OUT", "ADMIN_DISCONNECT" -> AdminRed
-        "MESSAGE_SENT" -> AdminCyan
-        "CALL_STARTED" -> AdminGold
-        "STATUS_POSTED" -> Color(0xFF0878F9)
-        "ADMIN_SUBSCRIPTION", "SUBSCRIPTION_SYNCED" -> AdminAmber
-        "ADMIN_MODERATION", "REPORT_SUBMITTED", "ADMIN_REPORT" -> AdminRed
-        "ADMIN_SYSTEM" -> AdminEmerald
-        "PROFILE_UPDATED" -> Color(0xFF56A9FF)
-        else -> AdminTextSecondary
-    }
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = AdminCardBg,
-        border = BorderStroke(1.dp, AdminBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = badgeColor.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = event.action,
-                        color = badgeColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
-                Text(
-                    text = formatAdminTimestamp(event.timestamp),
-                    color = AdminTextSecondary,
-                    fontSize = 11.sp
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "${event.userName} (${event.userHandle.ifBlank { event.uid }})",
-                color = AdminTextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (event.detail.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = event.detail,
-                    color = AdminTextSecondary,
-                    fontSize = 12.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminSwitchRow(
-    label: String,
-    checked: Boolean,
-    accent: Color,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            color = AdminTextPrimary,
-            fontSize = 13.sp,
-            modifier = Modifier.weight(1f)
-        )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = accent
-            )
-        )
-    }
-}
-
-@Composable
-private fun MetadataMiniStat(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = value,
-            color = AdminTextPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
-        Text(
-            text = label,
-            color = AdminTextSecondary,
-            fontSize = 10.sp
-        )
-    }
-}
-
-@Composable
-private fun adminTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = AdminGold,
-    unfocusedBorderColor = AdminBorder,
-    focusedTextColor = AdminTextPrimary,
-    unfocusedTextColor = AdminTextPrimary,
-    focusedLabelColor = AdminGold,
-    unfocusedLabelColor = AdminTextSecondary,
-    focusedContainerColor = AdminCardBg,
-    unfocusedContainerColor = AdminCardBg
-)
-
-@Composable
-private fun AdminDetailRow(label: String, value: String, monospace: Boolean = false) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            color = AdminTextSecondary,
-            fontSize = 12.sp,
-            modifier = Modifier.width(110.dp)
-        )
-        Text(
-            text = value,
-            color = AdminTextPrimary,
-            fontSize = 12.sp,
-            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun AdminEmptyState(title: String, subtitle: String) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = title,
-                color = AdminTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = subtitle,
-                color = AdminTextSecondary,
-                fontSize = 12.sp
-            )
-        }
-    }
-}
-
-private fun buildAuditExportJson(events: List<AdminActivityEvent>): String {
-    val root = JSONObject()
-    root.put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
-    root.put("eventCount", events.size)
-    val array = JSONArray()
-    events.forEach { event ->
-        val obj = JSONObject()
-        obj.put("id", event.id)
-        obj.put("timestamp", event.timestamp)
-        obj.put("time", formatFullDate(event.timestamp))
-        obj.put("action", event.action)
-        obj.put("uid", event.uid)
-        obj.put("userName", event.userName)
-        obj.put("userHandle", event.userHandle)
-        obj.put("detail", event.detail)
-        array.put(obj)
-    }
-    root.put("events", array)
-    return root.toString(2)
-}
-
-private fun formatAdminTimestamp(timestamp: Long): String {
-    if (timestamp <= 0L) return "Unknown"
-    val diff = System.currentTimeMillis() - timestamp
-    return when {
-        diff < 60_000L -> "Just now"
-        diff < 3_600_000L -> "${diff / 60_000L}m ago"
-        diff < 86_400_000L -> "${diff / 3_600_000L}h ago"
-        else -> SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(timestamp))
-    }
-}
-
-private fun formatFullDate(timestamp: Long): String {
-    if (timestamp <= 0L) return "—"
-    return SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(timestamp))
 }

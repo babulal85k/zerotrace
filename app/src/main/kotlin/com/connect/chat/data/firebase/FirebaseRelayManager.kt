@@ -126,6 +126,7 @@ class FirebaseRelayManager(
     private var activityRef: DatabaseReference? = null
     private var blocksRef: DatabaseReference? = null
     private var contactsRef: DatabaseReference? = null
+    private var savedContactsRef: DatabaseReference? = null
     private var avatarsRef: DatabaseReference? = null
     private var subscriptionsRef: DatabaseReference? = null
     private var moderationRef: DatabaseReference? = null
@@ -244,7 +245,7 @@ class FirebaseRelayManager(
 
     @Synchronized
     private fun ensureDatabaseInitialized(customDbUrl: String? = null): Boolean {
-        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null && blocksRef != null && contactsRef != null && avatarsRef != null && subscriptionsRef != null && moderationRef != null && reportsRef != null && systemConfigRef != null && userStatsRef != null && discoveryIndexRef != null && discoveryStatusRef != null) {
+        if (database != null && usersRef != null && transitRef != null && presenceRef != null && callsRef != null && liveRef != null && activityRef != null && blocksRef != null && contactsRef != null && savedContactsRef != null && avatarsRef != null && subscriptionsRef != null && moderationRef != null && reportsRef != null && systemConfigRef != null && userStatsRef != null && discoveryIndexRef != null && discoveryStatusRef != null) {
             return true
         }
         return try {
@@ -267,6 +268,7 @@ class FirebaseRelayManager(
             activityRef = db.getReference("activity")
             blocksRef = db.getReference("blocks")
             contactsRef = db.getReference("contacts")
+            savedContactsRef = db.getReference("savedContacts")
             avatarsRef = db.getReference("avatars")
             subscriptionsRef = db.getReference("subscriptions")
             moderationRef = db.getReference("moderation")
@@ -349,7 +351,7 @@ class FirebaseRelayManager(
             publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone, cleanStatus, cleanAvatarSeed)
             pullRemoteDiscoverabilityIfPresent(uid)
             pullRemoteAvatarVisibilityIfPresent(uid)
-            syncContactsAndBlocksToFirebase()
+            pullAndSyncContactsAndBlocks(uid)
             setupPresence()
             listenForUserControlState(uid)
             listenForTransitMessages()
@@ -400,6 +402,9 @@ class FirebaseRelayManager(
         } catch (_: Exception) {}
         try {
             contactsRef?.child(uid)?.removeValue()?.await()
+        } catch (_: Exception) {}
+        try {
+            savedContactsRef?.child(uid)?.removeValue()?.await()
         } catch (_: Exception) {}
         try {
             avatarsRef?.child(uid)?.removeValue()?.await()
@@ -1097,6 +1102,7 @@ class FirebaseRelayManager(
                 "announcementText" to config.announcementText.trim().take(400),
                 "announcementLevel" to config.announcementLevel.name,
                 "requireProForApp" to config.requireProForApp,
+                "subscriptionsMenuEnabled" to config.subscriptionsMenuEnabled,
                 "updatedAt" to now,
                 "updatedBy" to currentUserId
             )
@@ -1105,7 +1111,78 @@ class FirebaseRelayManager(
                 targetUid = currentUserId,
                 targetName = currentUserName,
                 action = "ADMIN_SYSTEM",
-                detail = "maintenance=${config.maintenanceMode}, requirePro=${config.requireProForApp}"
+                detail = "maintenance=${config.maintenanceMode}, requirePro=${config.requireProForApp}, subsMenu=${config.subscriptionsMenuEnabled}"
+            )
+        }
+    }
+
+    suspend fun adminFetchInviteTokensRaw(): List<Map<String, Any?>> {
+        if (!isCurrentUserSuperAdmin) return emptyList()
+        if (!ensureDatabaseInitialized()) return emptyList()
+        return runCatching {
+            val snap = database?.getReference("inviteTokens")?.get()?.await() ?: return@runCatching emptyList()
+            if (!snap.exists()) return@runCatching emptyList()
+            snap.children.mapNotNull { child ->
+                val raw = child.value as? Map<*, *> ?: return@mapNotNull null
+                val map = linkedMapOf<String, Any?>()
+                raw.forEach { (k, v) ->
+                    if (k != null) map[k.toString()] = v
+                }
+                if (!map.containsKey("tokenHash") && !child.key.isNullOrBlank()) {
+                    map["tokenHash"] = child.key
+                }
+                map
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun adminRevokeInviteToken(
+        tokenHash: String,
+        reason: String = "Revoked by Super Admin"
+    ): Result<Unit> {
+        if (!isCurrentUserSuperAdmin) return Result.failure(IllegalStateException("Unauthorized"))
+        if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
+        val cleanHash = tokenHash.trim()
+        if (cleanHash.isBlank()) return Result.failure(IllegalArgumentException("Missing tokenHash"))
+        return runCatching {
+            val db = database ?: throw IllegalStateException("Firebase unavailable")
+            val tokenRef = db.getReference("inviteTokens").child(cleanHash)
+            val snap = tokenRef.get().await()
+            if (!snap.exists()) throw IllegalStateException("Invite token not found")
+
+            val now = System.currentTimeMillis()
+            val cleanReason = reason.trim().ifBlank { "Revoked by Super Admin" }.take(240)
+            val updates = mapOf<String, Any>(
+                "status" to "REVOKED",
+                "revokedAt" to now,
+                "revokedBy" to currentUserId,
+                "revocationReason" to cleanReason
+            )
+            tokenRef.updateChildren(updates).await()
+
+            val referralCodeHash = snap.child("referralCodeHash").getValue(String::class.java)
+                ?.takeIf { it.isNotBlank() }
+                ?: snap.child("codeHash").getValue(String::class.java).orEmpty()
+            if (referralCodeHash.isNotBlank()) {
+                runCatching {
+                    db.getReference("referralCodes").child(referralCodeHash).updateChildren(updates).await()
+                }
+            }
+
+            val inviterUid = snap.child("inviterUid").getValue(String::class.java).orEmpty()
+            val inviteId = snap.child("inviteId").getValue(String::class.java).orEmpty()
+            val inviterName = snap.child("inviterName").getValue(String::class.java).orEmpty()
+            if (inviterUid.isNotBlank() && inviteId.isNotBlank()) {
+                runCatching {
+                    db.getReference("userInvites").child(inviterUid).child(inviteId).updateChildren(updates).await()
+                }
+            }
+
+            logAdminAuditEvent(
+                targetUid = inviterUid.ifBlank { currentUserId },
+                targetName = inviterName.ifBlank { "Invite Token" },
+                action = "ADMIN_REVOKE_INVITE",
+                detail = "Revoked invite ${inviteId.ifBlank { cleanHash.take(12) }} ($cleanReason)"
             )
         }
     }
@@ -1242,6 +1319,7 @@ class FirebaseRelayManager(
             announcementText = snapshot.child("announcementText").getValue(String::class.java).orEmpty(),
             announcementLevel = level,
             requireProForApp = snapshot.child("requireProForApp").getValue(Boolean::class.java) ?: false,
+            subscriptionsMenuEnabled = snapshot.child("subscriptionsMenuEnabled").getValue(Boolean::class.java) ?: true,
             updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
             updatedBy = snapshot.child("updatedBy").getValue(String::class.java).orEmpty()
         )
@@ -1464,15 +1542,36 @@ class FirebaseRelayManager(
         }
     }
 
-    fun syncContactRelationship(peerId: String, approved: Boolean) {
+    private fun contactToSavedPayload(contact: Contact): Map<String, Any> = mapOf(
+        "id" to contact.id,
+        "name" to contact.name.trim().ifBlank { "ZeroTrace User" }.take(120),
+        "phoneOrHandle" to contact.phoneOrHandle.trim().take(160),
+        "avatarSeed" to contact.avatarSeed.trim().ifBlank { contact.id }.take(128),
+        "statusMessage" to contact.statusMessage.trim().take(200),
+        "savedAt" to System.currentTimeMillis()
+    )
+
+    fun syncContactRelationship(peerId: String, approved: Boolean, contact: Contact? = null) {
         val uid = currentUserId
         if (uid.isBlank() || isCurrentUserSuperAdmin || peerId.isBlank() || peerId == uid || isDemoContact(peerId)) return
-        _searchRevision.value++
+        if (!approved) {
+            _searchRevision.value++
+        }
         scope.launch {
             if (!ensureDatabaseInitialized()) return@launch
-            val ref = contactsRef?.child(uid)?.child(peerId) ?: return@launch
+            val cRef = contactsRef?.child(uid)?.child(peerId)
+            val sRef = savedContactsRef?.child(uid)?.child(peerId)
             runCatching {
-                if (approved) ref.setValue(true).await() else ref.removeValue().await()
+                if (approved) {
+                    cRef?.setValue(true)?.await()
+                    val resolved = contact ?: repository.getContact(peerId)
+                    if (resolved != null) {
+                        sRef?.setValue(contactToSavedPayload(resolved))?.await()
+                    }
+                } else {
+                    cRef?.removeValue()?.await()
+                    sRef?.removeValue()?.await()
+                }
             }.onFailure { err ->
                 Log.w(TAG, "Failed to sync contact relationship ($peerId): ${err.message}")
             }
@@ -1494,21 +1593,101 @@ class FirebaseRelayManager(
         }
     }
 
-    private suspend fun syncContactsAndBlocksToFirebase() {
-        val uid = currentUserId
+    private suspend fun pullAndSyncContactsAndBlocks(uid: String) {
         if (uid.isBlank() || isCurrentUserSuperAdmin) return
         runCatching {
+            val remoteBlocksSnap = runCatching { blocksRef?.child(uid)?.get()?.await() }.getOrNull()
+            val remoteBlockedIds = mutableSetOf<String>()
+            if (remoteBlocksSnap != null && remoteBlocksSnap.exists()) {
+                for (child in remoteBlocksSnap.children) {
+                    val peerId = child.key.orEmpty()
+                    val isBlocked = child.getValue(Boolean::class.java) == true
+                    if (peerId.isNotBlank() && peerId != uid && !isDemoContact(peerId) && isBlocked) {
+                        remoteBlockedIds += peerId
+                    }
+                }
+            }
+
+            val remoteSavedMap = LinkedHashMap<String, Contact>()
+            val savedSnap = runCatching { savedContactsRef?.child(uid)?.get()?.await() }.getOrNull()
+            if (savedSnap != null && savedSnap.exists()) {
+                for (child in savedSnap.children) {
+                    val peerId = child.child("id").getValue(String::class.java)?.trim().orEmpty()
+                        .ifBlank { child.key.orEmpty() }
+                    if (peerId.isBlank() || peerId == uid || isDemoContact(peerId) || peerId in remoteBlockedIds) continue
+                    val name = child.child("name").getValue(String::class.java)?.trim()
+                        ?.ifBlank { "ZeroTrace User" } ?: "ZeroTrace User"
+                    val handle = child.child("phoneOrHandle").getValue(String::class.java)?.trim()
+                        ?.ifBlank { "ZeroTrace ID • ${peerId.take(8)}" } ?: "ZeroTrace ID • ${peerId.take(8)}"
+                    val seed = child.child("avatarSeed").getValue(String::class.java)?.trim()
+                        ?.ifBlank { peerId } ?: peerId
+                    val statusMsg = child.child("statusMessage").getValue(String::class.java)?.trim()
+                        ?.ifBlank { "Saved ZeroTrace Contact" } ?: "Saved ZeroTrace Contact"
+                    val savedAt = child.child("savedAt").getValue(Long::class.java) ?: System.currentTimeMillis()
+                    remoteSavedMap[peerId] = Contact(
+                        id = peerId,
+                        name = name,
+                        phoneOrHandle = handle,
+                        statusMessage = statusMsg,
+                        avatarSeed = seed,
+                        lastSeen = savedAt,
+                        isOnline = false,
+                        isSaved = true,
+                        isBlocked = false
+                    )
+                }
+            }
+
+            val contactsSnap = runCatching { contactsRef?.child(uid)?.get()?.await() }.getOrNull()
+            if (contactsSnap != null && contactsSnap.exists()) {
+                for (child in contactsSnap.children) {
+                    val peerId = child.key.orEmpty()
+                    val approved = child.getValue(Boolean::class.java) == true
+                    if (!approved || peerId.isBlank() || peerId == uid || isDemoContact(peerId) || peerId in remoteBlockedIds) continue
+                    if (peerId !in remoteSavedMap && repository.getContact(peerId)?.isSaved != true) {
+                        val statusSnap = runCatching { discoveryStatusRef?.child(peerId)?.get()?.await() }.getOrNull()
+                        val dName = statusSnap?.child("displayName")?.getValue(String::class.java)?.trim()
+                            ?.ifBlank { null } ?: "ZeroTrace User"
+                        val uName = statusSnap?.child("username")?.getValue(String::class.java)?.trim()
+                            ?.removePrefix("@").orEmpty()
+                        val dSeed = statusSnap?.child("avatarSeed")?.getValue(String::class.java)?.trim()
+                            ?.ifBlank { null } ?: peerId
+                        val dHandle = if (uName.isNotBlank()) "@$uName" else "ZeroTrace ID • ${peerId.take(8)}"
+                        remoteSavedMap[peerId] = Contact(
+                            id = peerId,
+                            name = dName,
+                            phoneOrHandle = dHandle,
+                            statusMessage = "Saved ZeroTrace Contact",
+                            avatarSeed = dSeed,
+                            isOnline = false,
+                            isSaved = true,
+                            isBlocked = false
+                        )
+                    }
+                }
+            }
+
+            if (remoteSavedMap.isNotEmpty() || remoteBlockedIds.isNotEmpty()) {
+                repository.mergeRemoteSavedContacts(remoteSavedMap.values.toList(), remoteBlockedIds)
+            }
+
             val saved = repository.getSavedContacts()
                 .filter { it.id != uid && !isDemoContact(it.id) && !it.isBlocked }
-            val contactsMap = saved.associate { it.id to true }
-            contactsRef?.child(uid)?.setValue(contactsMap.ifEmpty { null })?.await()
+            if (saved.isNotEmpty()) {
+                val contactsUpdates = saved.associate { it.id to true }
+                contactsRef?.child(uid)?.updateChildren(contactsUpdates)?.await()
+                val savedPayloadUpdates = saved.associate { it.id to contactToSavedPayload(it) }
+                savedContactsRef?.child(uid)?.updateChildren(savedPayloadUpdates)?.await()
+            }
 
             val blockedIds = repository.getBlockedContactIds()
                 .filter { it != uid && !isDemoContact(it) }
-            val blocksMap = blockedIds.associateWith { true }
-            blocksRef?.child(uid)?.setValue(blocksMap.ifEmpty { null })?.await()
+            if (blockedIds.isNotEmpty()) {
+                val blocksUpdates = blockedIds.associateWith { true }
+                blocksRef?.child(uid)?.updateChildren(blocksUpdates)?.await()
+            }
         }.onFailure { err ->
-            Log.w(TAG, "Failed initial contacts/blocks sync: ${err.message}")
+            Log.w(TAG, "Failed contacts/blocks pull-and-sync: ${err.message}")
         }
     }
 

@@ -283,7 +283,7 @@ fun EncryptionInfoScreen(
                                 if (hasVaultKey) tokens.primaryAccent else tokens.warning
                             )
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
-                            EncryptionSpecRow("App / Vault Lock Hash", "SHA-256 PIN + OS BiometricPrompt", tokens.primaryAccent)
+                            EncryptionSpecRow("App / Vault Lock Hash", "PBKDF2-HMAC-SHA256 + OS BiometricPrompt", tokens.primaryAccent)
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
                             EncryptionSpecRow("Voice & Video Transport", "WebRTC DTLS-SRTP + TLS", tokens.success)
                             HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))

@@ -45,6 +45,8 @@ import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.admin.SuperAdminScreen
 import com.connect.chat.ui.auth.AuthScreen
+import com.connect.chat.ui.business.BusinessAccountScreen
+import com.connect.chat.ui.business.BusinessDiscoveryScreen
 import com.connect.chat.ui.call.AudioCallScreen
 import com.connect.chat.ui.call.CallPipView
 import com.connect.chat.ui.call.FloatingCallBubble
@@ -55,6 +57,12 @@ import com.connect.chat.ui.common.AppLockGateScreen
 import com.connect.chat.ui.common.IncomingCallDialog
 import com.connect.chat.ui.common.MaintenanceModeScreen
 import com.connect.chat.ui.common.PermissionUtils
+import com.connect.chat.ui.invite.InviteFriendsScreen
+import com.connect.chat.ui.invite.InviteQrScannerScreen
+import com.connect.chat.ui.invite.InviteQrScreen
+import com.connect.chat.ui.invite.InviteRedeemPreviewSheet
+import com.connect.chat.ui.invite.InviteStatusScreen
+import com.connect.chat.ui.invite.ReferralCodeEntryDialog
 import com.connect.chat.ui.main.MainScreen
 import com.connect.chat.ui.privacy.DevicePrivacyInfoScreen
 import com.connect.chat.ui.privacy.EncryptionInfoScreen
@@ -64,6 +72,8 @@ import com.connect.chat.ui.settings.BlockedContactsScreen
 import com.connect.chat.ui.settings.StorageManagementScreen
 import com.connect.chat.ui.subscription.ProSubscriptionGateScreen
 import com.connect.chat.ui.subscription.ProUpgradeSheet
+import com.connect.chat.ui.subscription.SubscriptionPlansScreen
+import com.connect.chat.ui.subscription.SubscriptionStatusScreen
 import com.connect.chat.ui.theme.LocalReduceMotion
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import kotlinx.coroutines.launch
@@ -84,6 +94,7 @@ fun MainNavigation(
   val incomingCallEvent by app.firebaseRelay.incomingCall.collectAsStateWithLifecycle()
   val pendingNavTarget by app.pendingNavTarget.collectAsStateWithLifecycle()
   val userSubscription by app.firebaseRelay.currentUserSubscription.collectAsStateWithLifecycle()
+  val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
   val userModeration by app.firebaseRelay.currentUserModeration.collectAsStateWithLifecycle()
   val systemConfig by app.firebaseRelay.systemConfig.collectAsStateWithLifecycle()
   val forcedDisconnectAt by app.firebaseRelay.forcedDisconnectEvent.collectAsStateWithLifecycle()
@@ -96,6 +107,10 @@ fun MainNavigation(
       app.firebaseRelay.consumeForcedDisconnectEvent()
       Toast.makeText(context, "Your session was disconnected by an administrator.", Toast.LENGTH_LONG).show()
       app.firebaseRelay.onUserSignedOut()
+      app.inviteManager.onUserSignedOut()
+      app.entitlementService.onUserSignedOut()
+      app.playBillingManager.onUserSignedOut()
+      app.adManager.onUserSignedOut()
       app.authManager.signOut()
     }
   }
@@ -125,6 +140,10 @@ fun MainNavigation(
           onRefresh = { app.firebaseRelay.refreshCurrentUserControlState() },
           onSignOut = {
             app.firebaseRelay.onUserSignedOut()
+            app.inviteManager.onUserSignedOut()
+            app.entitlementService.onUserSignedOut()
+            app.playBillingManager.onUserSignedOut()
+            app.adManager.onUserSignedOut()
             app.authManager.signOut()
           }
         )
@@ -140,19 +159,27 @@ fun MainNavigation(
           onRefresh = { app.firebaseRelay.refreshCurrentUserControlState() },
           onSignOut = {
             app.firebaseRelay.onUserSignedOut()
+            app.inviteManager.onUserSignedOut()
+            app.entitlementService.onUserSignedOut()
+            app.playBillingManager.onUserSignedOut()
+            app.adManager.onUserSignedOut()
             app.authManager.signOut()
           }
         )
         return
       }
 
-      if (systemConfig.requireProForApp && !userSubscription.isProActive()) {
+      if (systemConfig.requireProForApp && !verifiedEntitlements.isPaidEntitled() && !userSubscription.isProActive()) {
         ProSubscriptionGateScreen(
           userDisplayName = currentAuth.displayName,
           userEmailOrHandle = currentAuth.email ?: currentAuth.phoneNumber ?: currentAuth.uid,
           subscription = userSubscription,
           onSignOut = {
             app.firebaseRelay.onUserSignedOut()
+            app.inviteManager.onUserSignedOut()
+            app.entitlementService.onUserSignedOut()
+            app.playBillingManager.onUserSignedOut()
+            app.adManager.onUserSignedOut()
             app.authManager.signOut()
           }
         )
@@ -197,6 +224,9 @@ fun MainNavigation(
       var permissionMissingMessage by remember { mutableStateOf<String?>(null) }
       var requestedMainTab by remember { mutableStateOf<Int?>(null) }
       var showSearchProSheet by remember { mutableStateOf(false) }
+      val pendingDeepLinkInvite by app.inviteManager.pendingDeepLinkInvite.collectAsStateWithLifecycle()
+      val showPostRegistrationReferralPrompt by app.inviteManager.showPostRegistrationReferralPrompt.collectAsStateWithLifecycle()
+      var manualInvitePreviewInput by remember { mutableStateOf<String?>(null) }
 
       if (showSearchProSheet) {
         ProUpgradeSheet(
@@ -487,8 +517,6 @@ fun MainNavigation(
                 onStartCall = { contact, callType ->
                   if (!userModeration.canMakeCalls) {
                     Toast.makeText(context, "Calling is restricted on your account by an administrator.", Toast.LENGTH_LONG).show()
-                  } else if (callType == CallType.VIDEO && !userSubscription.isProActive()) {
-                    showSearchProSheet = true
                   } else {
                     val granted = if (callType == CallType.VIDEO) {
                       PermissionUtils.hasVideoCallPermissions(context)
@@ -517,7 +545,8 @@ fun MainNavigation(
                 onOpenSettings = {
                   requestedMainTab = 4
                   backStack.removeLastOrNull()
-                }
+                },
+                onOpenInviteFriends = { backStack.add(InviteFriends) }
               )
             }
             entry<BlockedContacts> {
@@ -530,8 +559,116 @@ fun MainNavigation(
                 onBackClick = { backStack.removeLastOrNull() }
               )
             }
+            entry<InviteFriends> {
+              InviteFriendsScreen(
+                onBackClick = { backStack.removeLastOrNull() },
+                onOpenQr = { inviteId -> backStack.add(InviteQr(inviteId)) },
+                onOpenStatus = { backStack.add(InviteStatusRoute) },
+                onOpenQrScanner = { backStack.add(InviteQrScanner) },
+                onPreviewInviteInput = { raw -> manualInvitePreviewInput = raw }
+              )
+            }
+            entry<InviteQr> { key ->
+              InviteQrScreen(
+                inviteId = key.inviteId,
+                onBackClick = { backStack.removeLastOrNull() }
+              )
+            }
+            entry<InviteStatusRoute> {
+              InviteStatusScreen(
+                onBackClick = { backStack.removeLastOrNull() },
+                onOpenQr = { inviteId -> backStack.add(InviteQr(inviteId)) }
+              )
+            }
+            entry<InviteQrScanner> {
+              InviteQrScannerScreen(
+                onBackClick = { backStack.removeLastOrNull() },
+                onInviteScanned = { payload ->
+                  if (backStack.lastOrNull() is InviteQrScanner) {
+                    backStack.removeLastOrNull()
+                  }
+                  manualInvitePreviewInput = payload
+                }
+              )
+            }
+            entry<SubscriptionPlans> {
+              if (!systemConfig.subscriptionsMenuEnabled) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Subscriptions menu is currently disabled.", Toast.LENGTH_SHORT).show()
+                  backStack.removeLastOrNull()
+                }
+              } else {
+                SubscriptionPlansScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onOpenStatus = { backStack.add(SubscriptionStatus) },
+                  onOpenBusinessAccount = { backStack.add(BusinessAccount) }
+                )
+              }
+            }
+            entry<SubscriptionStatus> {
+              if (!systemConfig.subscriptionsMenuEnabled) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Subscriptions menu is currently disabled.", Toast.LENGTH_SHORT).show()
+                  backStack.removeLastOrNull()
+                }
+              } else {
+                SubscriptionStatusScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onOpenPlans = { backStack.add(SubscriptionPlans) }
+                )
+              }
+            }
+            entry<BusinessAccount> {
+              BusinessAccountScreen(
+                onBackClick = { backStack.removeLastOrNull() },
+                onOpenPlans = { backStack.add(SubscriptionPlans) }
+              )
+            }
+            entry<BusinessDiscovery> {
+              BusinessDiscoveryScreen(
+                onBackClick = { backStack.removeLastOrNull() }
+              )
+            }
           },
         )
+
+        val activeInvitePreviewRaw = manualInvitePreviewInput
+          ?: pendingDeepLinkInvite?.let { parsed ->
+            parsed.token.ifBlank { parsed.referralCode }
+          }
+
+        if (!activeInvitePreviewRaw.isNullOrBlank()) {
+          InviteRedeemPreviewSheet(
+            rawInput = activeInvitePreviewRaw,
+            accepterDisplayName = currentAuth.displayName,
+            onDismiss = {
+              manualInvitePreviewInput = null
+              app.inviteManager.consumePendingDeepLinkInvite()
+            },
+            onConnectedOpenChat = { contact ->
+              manualInvitePreviewInput = null
+              app.inviteManager.consumePendingDeepLinkInvite()
+              scope.launch {
+                val convId = app.repository.startOrGetConversation(contact.copy(isSaved = true))
+                backStack.add(ChatDetail(convId, contact.id, contact.name))
+              }
+            }
+          )
+        } else if (showPostRegistrationReferralPrompt) {
+          ReferralCodeEntryDialog(
+            title = "Have a Referral or Invite Code?",
+            subtitle = "Welcome to ZeroTrace! If someone invited you, enter their referral code (ZT-XXXX-XXXX) or invite link to connect privately, or skip.",
+            onDismiss = { app.inviteManager.dismissPostRegistrationReferralPrompt(currentAuth.uid) },
+            onOpenScanner = {
+              app.inviteManager.dismissPostRegistrationReferralPrompt(currentAuth.uid)
+              backStack.add(InviteQrScanner)
+            },
+            onSubmit = { raw ->
+              app.inviteManager.dismissPostRegistrationReferralPrompt(currentAuth.uid)
+              manualInvitePreviewInput = raw
+            }
+          )
+        }
 
         val topRoute = backStack.lastOrNull()
         if (currentCallSnapshot != null && topRoute !is AudioCall && topRoute !is VideoCall) {

@@ -12,6 +12,10 @@ import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.DiscoverabilityVisibility
+import com.connect.chat.data.local.models.InvitationRecord
+import com.connect.chat.data.local.models.InviteMethod
+import com.connect.chat.data.local.models.InviteRedemptionEvent
+import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
@@ -21,6 +25,7 @@ import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.data.local.models.User
 import com.connect.chat.data.local.models.VaultCategory
 import com.connect.chat.data.local.models.VaultFileItem
+import com.connect.chat.data.invite.InviteTokenUtils
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -43,7 +48,7 @@ class ConnectDatabase(
 
     companion object {
         const val DATABASE_NAME = "connect_device_vault.db"
-        const val DATABASE_VERSION = 7
+        const val DATABASE_VERSION = 8
 
         private const val TABLE_USERS = "users"
         private const val TABLE_CONTACTS = "contacts"
@@ -52,6 +57,8 @@ class ConnectDatabase(
         private const val TABLE_CALL_RECORDS = "call_records"
         private const val TABLE_STATUSES = "statuses"
         private const val TABLE_VAULT_FILES = "vault_files"
+        private const val TABLE_INVITATIONS = "invitations"
+        private const val TABLE_INVITE_REDEMPTIONS = "invite_redemptions"
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -187,11 +194,51 @@ class ConnectDatabase(
             """.trimIndent()
         )
 
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_INVITATIONS (
+                id TEXT PRIMARY KEY,
+                token TEXT NOT NULL,
+                tokenHash TEXT NOT NULL,
+                referralCode TEXT NOT NULL,
+                referralCodeHash TEXT NOT NULL,
+                inviteUrl TEXT NOT NULL,
+                inviterUid TEXT NOT NULL,
+                inviterName TEXT NOT NULL,
+                inviterAvatarSeed TEXT NOT NULL,
+                method TEXT NOT NULL,
+                recipientHint TEXT NOT NULL DEFAULT '',
+                recipientKeyHash TEXT NOT NULL DEFAULT '',
+                maxUses INTEGER NOT NULL DEFAULT 5,
+                usedCount INTEGER NOT NULL DEFAULT 0,
+                createdAt INTEGER NOT NULL,
+                expiresAt INTEGER NOT NULL,
+                revokedAt INTEGER,
+                lastUsedAt INTEGER,
+                status TEXT NOT NULL DEFAULT 'ACTIVE'
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_INVITE_REDEMPTIONS (
+                id TEXT PRIMARY KEY,
+                inviteId TEXT NOT NULL,
+                accepterUid TEXT NOT NULL,
+                accepterName TEXT NOT NULL,
+                acceptedAt INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
         // Create indexes for fast lookup
         db.execSQL("CREATE INDEX idx_messages_conversation ON $TABLE_MESSAGES (conversationId, timestamp)")
         db.execSQL("CREATE INDEX idx_conversations_timestamp ON $TABLE_CONVERSATIONS (lastMessageTimestamp DESC)")
         db.execSQL("CREATE INDEX idx_statuses_expires ON $TABLE_STATUSES (expiresAt, timestamp DESC)")
         db.execSQL("CREATE INDEX idx_vault_created ON $TABLE_VAULT_FILES (createdAt DESC)")
+        db.execSQL("CREATE INDEX idx_invitations_created ON $TABLE_INVITATIONS (inviterUid, createdAt DESC)")
+        db.execSQL("CREATE INDEX idx_invite_redemptions ON $TABLE_INVITE_REDEMPTIONS (inviteId, acceptedAt DESC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -262,6 +309,46 @@ class ConnectDatabase(
             db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN searchableByEmail INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN searchableByPhone INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN contactDiscoveryEnabled INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 8) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_INVITATIONS (
+                    id TEXT PRIMARY KEY,
+                    token TEXT NOT NULL,
+                    tokenHash TEXT NOT NULL,
+                    referralCode TEXT NOT NULL,
+                    referralCodeHash TEXT NOT NULL,
+                    inviteUrl TEXT NOT NULL,
+                    inviterUid TEXT NOT NULL,
+                    inviterName TEXT NOT NULL,
+                    inviterAvatarSeed TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    recipientHint TEXT NOT NULL DEFAULT '',
+                    recipientKeyHash TEXT NOT NULL DEFAULT '',
+                    maxUses INTEGER NOT NULL DEFAULT 5,
+                    usedCount INTEGER NOT NULL DEFAULT 0,
+                    createdAt INTEGER NOT NULL,
+                    expiresAt INTEGER NOT NULL,
+                    revokedAt INTEGER,
+                    lastUsedAt INTEGER,
+                    status TEXT NOT NULL DEFAULT 'ACTIVE'
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_INVITE_REDEMPTIONS (
+                    id TEXT PRIMARY KEY,
+                    inviteId TEXT NOT NULL,
+                    accepterUid TEXT NOT NULL,
+                    accepterName TEXT NOT NULL,
+                    acceptedAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_invitations_created ON $TABLE_INVITATIONS (inviterUid, createdAt DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_invite_redemptions ON $TABLE_INVITE_REDEMPTIONS (inviteId, acceptedAt DESC)")
         }
     }
 
@@ -1317,6 +1404,8 @@ class ConnectDatabase(
         db.execSQL("DELETE FROM $TABLE_CALL_RECORDS")
         db.execSQL("DELETE FROM $TABLE_STATUSES")
         db.execSQL("DELETE FROM $TABLE_VAULT_FILES")
+        db.execSQL("DELETE FROM $TABLE_INVITATIONS")
+        db.execSQL("DELETE FROM $TABLE_INVITE_REDEMPTIONS")
         db.execSQL("VACUUM")
         LocalMediaManager.clearAllLocalMedia(context)
         VaultCryptoManager.clearAllEncryptedFiles(context)
@@ -1502,6 +1591,206 @@ class ConnectDatabase(
                 timestamp = now - 1000 * 60 * 60 * 72,
                 durationSeconds = 0
             )
+        )
+    }
+
+    // --- Invitations & Usage Tracking ---
+
+    suspend fun upsertInvitation(record: InvitationRecord) = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("id", record.id)
+            put("token", record.token)
+            put("tokenHash", record.tokenHash)
+            put("referralCode", record.referralCode)
+            put("referralCodeHash", record.referralCodeHash)
+            put("inviteUrl", record.inviteUrl)
+            put("inviterUid", record.inviterUid)
+            put("inviterName", record.inviterName)
+            put("inviterAvatarSeed", record.inviterAvatarSeed)
+            put("method", record.method.name)
+            put("recipientHint", record.recipientHint)
+            put("recipientKeyHash", record.recipientKeyHash)
+            put("maxUses", record.maxUses)
+            put("usedCount", record.usedCount)
+            put("createdAt", record.createdAt)
+            put("expiresAt", record.expiresAt)
+            if (record.revokedAt != null) put("revokedAt", record.revokedAt) else putNull("revokedAt")
+            if (record.lastUsedAt != null) put("lastUsedAt", record.lastUsedAt) else putNull("lastUsedAt")
+            put("status", record.effectiveStatus().name)
+        }
+        db.insertWithOnConflict(TABLE_INVITATIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
+    suspend fun getInvitationsForUser(inviterUid: String): List<InvitationRecord> = withContext(ioDispatcher) {
+        val db = readableDatabase
+        val list = mutableListOf<InvitationRecord>()
+        val selection = if (inviterUid.isBlank()) null else "inviterUid = ?"
+        val args = if (inviterUid.isBlank()) null else arrayOf(inviterUid)
+        db.query(
+            TABLE_INVITATIONS,
+            null,
+            selection,
+            args,
+            null,
+            null,
+            "createdAt DESC"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(cursorToInvitation(cursor))
+            }
+        }
+        list
+    }
+
+    suspend fun getInvitationById(inviteId: String): InvitationRecord? = withContext(ioDispatcher) {
+        val db = readableDatabase
+        db.query(
+            TABLE_INVITATIONS,
+            null,
+            "id = ?",
+            arrayOf(inviteId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursorToInvitation(cursor) else null
+        }
+    }
+
+    suspend fun getActiveInvitationForRecipientHash(
+        inviterUid: String,
+        recipientKeyHash: String,
+        now: Long = System.currentTimeMillis()
+    ): InvitationRecord? = withContext(ioDispatcher) {
+        if (recipientKeyHash.isBlank()) return@withContext null
+        val db = readableDatabase
+        db.query(
+            TABLE_INVITATIONS,
+            null,
+            "inviterUid = ? AND recipientKeyHash = ?",
+            arrayOf(inviterUid, recipientKeyHash),
+            null,
+            null,
+            "createdAt DESC"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val rec = cursorToInvitation(cursor)
+                if (rec.effectiveStatus(now) == InviteStatus.ACTIVE) {
+                    return@withContext rec
+                }
+            }
+        }
+        null
+    }
+
+    suspend fun markInvitationRevoked(inviteId: String, revokedAt: Long = System.currentTimeMillis()) =
+        withContext(ioDispatcher) {
+            val db = writableDatabase
+            val values = ContentValues().apply {
+                put("status", InviteStatus.REVOKED.name)
+                put("revokedAt", revokedAt)
+            }
+            db.update(TABLE_INVITATIONS, values, "id = ?", arrayOf(inviteId))
+            notifyChanged()
+        }
+
+    suspend fun updateInvitationUsage(
+        inviteId: String,
+        usedCount: Int,
+        lastUsedAt: Long,
+        status: InviteStatus
+    ) = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("usedCount", usedCount)
+            put("lastUsedAt", lastUsedAt)
+            put("status", status.name)
+        }
+        db.update(TABLE_INVITATIONS, values, "id = ?", arrayOf(inviteId))
+        notifyChanged()
+    }
+
+    suspend fun upsertInviteRedemption(event: InviteRedemptionEvent) = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("id", event.id)
+            put("inviteId", event.inviteId)
+            put("accepterUid", event.accepterUid)
+            put("accepterName", event.accepterName)
+            put("acceptedAt", event.acceptedAt)
+        }
+        db.insertWithOnConflict(TABLE_INVITE_REDEMPTIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
+    suspend fun getAllInviteRedemptions(): List<InviteRedemptionEvent> = withContext(ioDispatcher) {
+        val db = readableDatabase
+        val list = mutableListOf<InviteRedemptionEvent>()
+        db.query(
+            TABLE_INVITE_REDEMPTIONS,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "acceptedAt DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    InviteRedemptionEvent(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        inviteId = c.getString(c.getColumnIndexOrThrow("inviteId")),
+                        accepterUid = c.getString(c.getColumnIndexOrThrow("accepterUid")),
+                        accepterName = c.getString(c.getColumnIndexOrThrow("accepterName")),
+                        acceptedAt = c.getLong(c.getColumnIndexOrThrow("acceptedAt"))
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    private fun cursorToInvitation(cursor: Cursor): InvitationRecord {
+        val methodRaw = cursor.getString(cursor.getColumnIndexOrThrow("method"))
+        val statusRaw = cursor.getString(cursor.getColumnIndexOrThrow("status"))
+        val revokedIdx = cursor.getColumnIndexOrThrow("revokedAt")
+        val lastUsedIdx = cursor.getColumnIndexOrThrow("lastUsedAt")
+        val revokedAt = if (cursor.isNull(revokedIdx)) null else cursor.getLong(revokedIdx)
+        val lastUsedAt = if (cursor.isNull(lastUsedIdx)) null else cursor.getLong(lastUsedIdx)
+        val expiresAt = cursor.getLong(cursor.getColumnIndexOrThrow("expiresAt"))
+        val usedCount = cursor.getInt(cursor.getColumnIndexOrThrow("usedCount"))
+        val maxUses = cursor.getInt(cursor.getColumnIndexOrThrow("maxUses"))
+        val storedStatus = runCatching { InviteStatus.valueOf(statusRaw) }.getOrDefault(InviteStatus.ACTIVE)
+        val effectiveStatus = InviteTokenUtils.resolveStatus(
+            status = storedStatus,
+            revokedAt = revokedAt,
+            expiresAt = expiresAt,
+            usedCount = usedCount,
+            maxUses = maxUses
+        )
+        return InvitationRecord(
+            id = cursor.getString(cursor.getColumnIndexOrThrow("id")),
+            token = cursor.getString(cursor.getColumnIndexOrThrow("token")),
+            tokenHash = cursor.getString(cursor.getColumnIndexOrThrow("tokenHash")),
+            referralCode = cursor.getString(cursor.getColumnIndexOrThrow("referralCode")),
+            referralCodeHash = cursor.getString(cursor.getColumnIndexOrThrow("referralCodeHash")),
+            inviteUrl = cursor.getString(cursor.getColumnIndexOrThrow("inviteUrl")),
+            inviterUid = cursor.getString(cursor.getColumnIndexOrThrow("inviterUid")),
+            inviterName = cursor.getString(cursor.getColumnIndexOrThrow("inviterName")),
+            inviterAvatarSeed = cursor.getString(cursor.getColumnIndexOrThrow("inviterAvatarSeed")),
+            method = runCatching { InviteMethod.valueOf(methodRaw) }.getOrDefault(InviteMethod.LINK),
+            recipientHint = cursor.getString(cursor.getColumnIndexOrThrow("recipientHint")),
+            recipientKeyHash = cursor.getString(cursor.getColumnIndexOrThrow("recipientKeyHash")),
+            maxUses = maxUses,
+            usedCount = usedCount,
+            createdAt = cursor.getLong(cursor.getColumnIndexOrThrow("createdAt")),
+            expiresAt = expiresAt,
+            revokedAt = revokedAt,
+            lastUsedAt = lastUsedAt,
+            status = effectiveStatus
         )
     }
 }

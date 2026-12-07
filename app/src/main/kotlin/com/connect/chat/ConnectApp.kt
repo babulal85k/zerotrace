@@ -9,6 +9,8 @@ import android.os.PowerManager
 import com.connect.chat.data.billing.ProSubscriptionManager
 import com.connect.chat.data.firebase.AuthManager
 import com.connect.chat.data.firebase.FirebaseRelayManager
+import com.connect.chat.data.firebase.FirebaseTransitConfig
+import com.connect.chat.data.invite.InviteManager
 import com.connect.chat.data.local.AppLockManager
 import com.connect.chat.data.local.ChatPreferences
 import com.connect.chat.data.local.ConnectDatabase
@@ -17,6 +19,11 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.data.webrtc.WebRtcCallManager
+import com.connect.chat.monetization.AppCheckInitializer
+import com.connect.chat.monetization.ConsentAndAdManager
+import com.connect.chat.monetization.EntitlementService
+import com.connect.chat.monetization.MonetizationBackendClient
+import com.connect.chat.monetization.PlayBillingManager
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.service.ConnectNotificationManager
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +84,21 @@ class ConnectApp : Application() {
     lateinit var proSubscriptionManager: ProSubscriptionManager
         private set
 
+    lateinit var monetizationBackendClient: MonetizationBackendClient
+        private set
+
+    lateinit var entitlementService: EntitlementService
+        private set
+
+    lateinit var playBillingManager: PlayBillingManager
+        private set
+
+    lateinit var adManager: ConsentAndAdManager
+        private set
+
+    lateinit var inviteManager: InviteManager
+        private set
+
     private val appScope = CoroutineScope(Dispatchers.IO)
     private val startedActivities = AtomicInteger(0)
 
@@ -93,6 +115,8 @@ class ConnectApp : Application() {
         super.onCreate()
         instance = this
 
+        AppCheckInitializer.initialize(this)
+
         database = ConnectDatabase(this)
         repository = LocalChatRepository(database)
         appLockManager = AppLockManager(this)
@@ -102,7 +126,17 @@ class ConnectApp : Application() {
         authManager = AuthManager(this, repository)
         callManager = WebRtcCallManager(this, repository, firebaseRelay)
         proSubscriptionManager = ProSubscriptionManager(this, firebaseRelay)
-        proSubscriptionManager.initialize()
+
+        monetizationBackendClient = MonetizationBackendClient(
+            functionsBaseUrl = FirebaseTransitConfig().functionsBaseUrl
+        )
+        entitlementService = EntitlementService(monetizationBackendClient)
+        playBillingManager = PlayBillingManager(this, monetizationBackendClient, entitlementService)
+        playBillingManager.initialize()
+        adManager = ConsentAndAdManager(this, entitlementService, monetizationBackendClient)
+
+        inviteManager = InviteManager(this, repository, chatPreferences)
+        inviteManager.checkPlayInstallReferrerIfNeeded()
 
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var backgroundLockJob: kotlinx.coroutines.Job? = null
@@ -152,9 +186,15 @@ class ConnectApp : Application() {
                 avatarSeed = avatarSeed,
                 isSuperAdmin = isSuperAdmin
             )
+            inviteManager.onUserAuthenticated(uid = uid, isSuperAdmin = isSuperAdmin)
+            entitlementService.onUserAuthenticated(uid = uid, isSuperAdmin = isSuperAdmin)
             if (isSuperAdmin) {
+                playBillingManager.onUserSignedOut()
+                adManager.onUserSignedOut()
                 ConnectBackgroundService.stop(this)
             } else {
+                playBillingManager.onUserAuthenticated(uid = uid)
+                adManager.onUserAuthenticated(uid = uid, isSuperAdmin = false)
                 ConnectBackgroundService.start(this)
             }
         }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ import com.connect.chat.ui.theme.blueGlow
 fun EmptyChatsState(
     onStartConversation: () -> Unit,
     onFindPeople: () -> Unit,
+    onInviteFriends: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalZeroTraceTokens.current
@@ -150,6 +152,31 @@ fun EmptyChatsState(
                     Text(
                         text = "Find people",
                         color = tokens.primaryAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = onInviteFriends,
+                    shape = ZeroTraceRadius.buttonShape,
+                    border = BorderStroke(1.dp, tokens.divider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = tokens.primaryAccent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Invite friends",
+                        color = tokens.primaryText,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp
                     )

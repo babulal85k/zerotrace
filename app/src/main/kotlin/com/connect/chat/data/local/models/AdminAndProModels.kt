@@ -96,6 +96,7 @@ data class SystemConfig(
     val announcementText: String = "",
     val announcementLevel: AnnouncementLevel = AnnouncementLevel.INFO,
     val requireProForApp: Boolean = false,
+    val subscriptionsMenuEnabled: Boolean = true,
     val updatedAt: Long = 0L,
     val updatedBy: String = ""
 )

@@ -1,8 +1,12 @@
 package com.connect.chat.ui.settings
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,10 +34,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -54,10 +60,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -111,6 +119,7 @@ import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.DiscoverabilityVisibility
 import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.connect.chat.data.local.models.StorageStats
+import com.connect.chat.monetization.model.MonetizationFeature
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.BiometricHelper
@@ -125,6 +134,12 @@ import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
 import com.connect.chat.ui.theme.blueGlow
+
+private tailrec fun Context.findSettingsActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findSettingsActivity()
+    else -> null
+}
 
 @Composable
 fun SettingsTabContent(
@@ -146,9 +161,15 @@ fun SettingsTabContent(
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit,
     onUpdateDiscoverability: ((DiscoverabilitySettings) -> Unit)? = null,
-    onUpdateProfilePhotoVisibility: ((ProfilePhotoVisibility) -> Unit)? = null
+    onUpdateProfilePhotoVisibility: ((ProfilePhotoVisibility) -> Unit)? = null,
+    onOpenInviteFriends: () -> Unit = {},
+    onOpenPlans: () -> Unit = {},
+    onOpenSubscriptionStatus: () -> Unit = {},
+    onOpenBusinessAccount: () -> Unit = {},
+    onOpenBusinessDiscovery: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findSettingsActivity() }
     val tokens = LocalZeroTraceTokens.current
     val uriHandler = LocalUriHandler.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -188,7 +209,13 @@ fun SettingsTabContent(
         initialValue = StorageStats(0, 0, 0, 0L, 0L)
     )
     val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
-    val isProActive = userSubscription.isProActive()
+    val systemConfig by relayManager.systemConfig.collectAsStateWithLifecycle()
+    val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
+    val adConfig by app.entitlementService.adConfiguration.collectAsStateWithLifecycle()
+    val consentPrefs by app.adManager.consentPreferences.collectAsStateWithLifecycle()
+    val hasPremiumThemes = verifiedEntitlements.hasFeature(MonetizationFeature.PREMIUM_THEMES)
+    val hasDisappearingTimers = verifiedEntitlements.hasFeature(MonetizationFeature.DISAPPEARING_TIMERS)
+    val hasLiveText = verifiedEntitlements.hasFeature(MonetizationFeature.LIVE_TEXT)
 
     var hasNotifPerm by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
     var hasFullScreenPerm by remember { mutableStateOf(PermissionUtils.canUseFullScreenIntent(context)) }
@@ -336,12 +363,42 @@ fun SettingsTabContent(
     }
 
     if (showSetPinDialog) {
+        val isDisablingAppLock = pendingPinPurpose == "disable_app"
+        val isDisablingVaultLock = pendingPinPurpose == "disable_vault"
+        val isDisablingLock = isDisablingAppLock || isDisablingVaultLock
+        val changingExistingPin = hasPinSet && pendingPinPurpose == "pin"
+        val dialogTitle = when {
+            isDisablingAppLock -> "Disable App Lock"
+            isDisablingVaultLock -> "Disable Vault Lock"
+            hasPinSet -> "Change Lock PIN"
+            else -> "Set Lock PIN"
+        }
+        val dialogSubtitle = when {
+            isDisablingAppLock -> "Verify your PIN or biometrics to disable App Lock."
+            isDisablingVaultLock -> "Verify your PIN or biometrics to disable Vault Lock."
+            changingExistingPin -> "Verify your current PIN or biometrics before choosing a new PIN."
+            else -> "Use this 4-6 digit PIN for App Lock, Chat Lock, and Encrypted Vault Lock."
+        }
         PinEntryDialog(
-            title = if (hasPinSet) "Change Lock PIN" else "Set Lock PIN",
-            subtitle = "Use this 4-6 digit PIN for App Lock, Chat Lock, and Encrypted Vault Lock.",
-            isSettingNewPin = true,
+            title = dialogTitle,
+            subtitle = dialogSubtitle,
+            isSettingNewPin = !hasPinSet && !isDisablingLock,
+            isChangingPin = changingExistingPin,
             appLockManager = appLockManager,
-            onDismiss = { showSetPinDialog = false },
+            onVerifyExistingPin = when {
+                isDisablingAppLock -> { pin -> appLockManager.disableAppLockWithPinAsync(pin) }
+                isDisablingVaultLock -> { pin -> appLockManager.disableVaultLockWithPinAsync(pin) }
+                else -> null
+            },
+            onBiometricVerified = when {
+                isDisablingAppLock -> { -> appLockManager.disableAppLockAfterBiometricAuth() }
+                isDisablingVaultLock -> { -> appLockManager.disableVaultLockAfterBiometricAuth() }
+                else -> null
+            },
+            onDismiss = {
+                showSetPinDialog = false
+                pendingPinPurpose = "pin"
+            },
             onSuccess = {
                 showSetPinDialog = false
                 when (pendingPinPurpose) {
@@ -551,11 +608,21 @@ fun SettingsTabContent(
     }
 
     proUpgradeFeature?.let { feature ->
-        ProUpgradeSheet(
-            featureName = feature,
-            subscription = userSubscription,
-            onDismiss = { proUpgradeFeature = null }
-        )
+        if (systemConfig.subscriptionsMenuEnabled) {
+            ProUpgradeSheet(
+                featureName = feature,
+                subscription = userSubscription,
+                onDismiss = { proUpgradeFeature = null },
+                onViewAllPlans = onOpenPlans
+            )
+        } else {
+            proUpgradeFeature = null
+            Toast.makeText(
+                context,
+                "$feature requires an active plan assigned by your administrator.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     val (versionName, versionCode) = remember {
@@ -682,67 +749,137 @@ fun SettingsTabContent(
             }
         }
 
-        // ZeroTrace Pro Subscription Card
-        item(key = "pro_subscription_card") {
-            GlassCard(
-                shape = ZeroTraceRadius.elevatedCardShape,
-                elevated = true,
-                selected = isProActive
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { proUpgradeFeature = "Monthly & Yearly Pro Packs" }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        // ZeroTrace Membership & Business Card (controlled by Super Admin Subscriptions Menu toggle)
+        if (systemConfig.subscriptionsMenuEnabled) {
+            item(key = "pro_subscription_card") {
+                val isPaid = verifiedEntitlements.isPaidEntitled()
+                GlassCard(
+                    shape = ZeroTraceRadius.elevatedCardShape,
+                    elevated = true,
+                    selected = isPaid
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(tokens.primaryAccent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.WorkspacePremium,
-                            contentDescription = null,
-                            tint = tokens.primaryAccent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPlans() }
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "ZeroTrace Pro",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.primaryText
-                            )
-                            ZeroTraceStatusChip(
-                                text = if (isProActive) userSubscription.plan.badge else "FREE TIER",
-                                accent = if (isProActive) tokens.success else tokens.warning
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(tokens.primaryAccent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WorkspacePremium,
+                                    contentDescription = null,
+                                    tint = tokens.primaryAccent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "ZeroTrace ${verifiedEntitlements.tier.displayName}",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.primaryText
+                                    )
+                                    ZeroTraceStatusChip(
+                                        text = verifiedEntitlements.status.label.uppercase(),
+                                        accent = if (isPaid) tokens.success else tokens.warning
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (isPaid) {
+                                        "${verifiedEntitlements.source.label} • Ad-free • ${verifiedEntitlements.storageQuotaMb} MB quota"
+                                    } else {
+                                        "Compare Free, Plus, Pro & Business plans via Google Play"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = tokens.secondaryText
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = tokens.secondaryText
                             )
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = if (isProActive) {
-                                "Active via ${userSubscription.source.label} • Tap to manage Monthly / Yearly pack"
-                            } else {
-                                "Subscribe to Monthly or Yearly pack for Vault, HD Video Calls, Live Text & Themes"
-                            },
-                            fontSize = 11.5.sp,
-                            color = tokens.secondaryText
+                        HorizontalDivider(color = tokens.divider)
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            SettingsNavRow(
+                                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                title = "Subscription Status & Billing",
+                                subtitle = "View active entitlements, renewal & restore purchases",
+                                onClick = onOpenSubscriptionStatus
+                            )
+                            HorizontalDivider(color = tokens.divider)
+                            SettingsNavRow(
+                                icon = Icons.Default.Business,
+                                title = "Business Account & Team",
+                                subtitle = if (verifiedEntitlements.businessId.isNotBlank()) "Manage team seats, auto-replies & analytics" else "Create or join a ZeroTrace Business workspace",
+                                onClick = onOpenBusinessAccount
+                            )
+                            HorizontalDivider(color = tokens.divider)
+                            SettingsNavRow(
+                                icon = Icons.Default.Storefront,
+                                title = "Business Directory",
+                                subtitle = "Browse verified public ZeroTrace Business accounts",
+                                onClick = onOpenBusinessDiscovery
+                            )
+                            HorizontalDivider(color = tokens.divider)
+                            SettingsNavRow(
+                                icon = Icons.Default.PrivacyTip,
+                                title = "Ad Privacy & Consent",
+                                subtitle = when {
+                                    verifiedEntitlements.isAdFree() -> "Ad-free (${verifiedEntitlements.tier.displayName} active)"
+                                    !adConfig.enabled -> "Ads currently disabled by Super Admin"
+                                    else -> "Consent: ${consentPrefs.umpConsentStatus.name} • Tap to review ad privacy"
+                                },
+                                onClick = {
+                                    if (verifiedEntitlements.isAdFree()) {
+                                        Toast.makeText(context, "Your ${verifiedEntitlements.tier.displayName} plan is 100% ad-free.", Toast.LENGTH_SHORT).show()
+                                    } else if (activity != null) {
+                                        app.adManager.showPrivacyOptionsForm(activity) { err ->
+                                            if (!err.isNullOrBlank()) {
+                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (adConfig.enabled && !verifiedEntitlements.isAdFree()) {
+            item(key = "ad_privacy_fallback_card") {
+                GlassCard(shape = ZeroTraceRadius.cardShape) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        SettingsNavRow(
+                            icon = Icons.Default.PrivacyTip,
+                            title = "Ad Privacy & Consent",
+                            subtitle = "Consent: ${consentPrefs.umpConsentStatus.name} • Tap to review ad privacy",
+                            onClick = {
+                                if (activity != null) {
+                                    app.adManager.showPrivacyOptionsForm(activity) { err ->
+                                        if (!err.isNullOrBlank()) {
+                                            Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = tokens.secondaryText
-                    )
                 }
             }
         }
@@ -798,6 +935,13 @@ fun SettingsTabContent(
                         title = "Profile & QR Code",
                         subtitle = "Manage display name, bio, photo & profile QR",
                         onClick = onOpenProfile
+                    )
+                    HorizontalDivider(color = tokens.divider)
+                    SettingsNavRow(
+                        icon = Icons.Default.PersonAdd,
+                        title = "Invite Friends",
+                        subtitle = "Share invite links, QR pass, referral code & track status",
+                        onClick = onOpenInviteFriends
                     )
                     HorizontalDivider(color = tokens.divider)
                     Row(
@@ -1045,9 +1189,9 @@ fun SettingsTabContent(
                     SettingsNavRow(
                         icon = Icons.Default.Schedule,
                         title = "Disappearing Messages (Default)",
-                        subtitle = if (isProActive) formatTimerLabel(defaultDisappearing) else "Pro Pack required",
+                        subtitle = if (hasDisappearingTimers) formatTimerLabel(defaultDisappearing) else "Plus or Pro required",
                         onClick = {
-                            if (isProActive) showDisappearingDialog = true
+                            if (hasDisappearingTimers) showDisappearingDialog = true
                             else proUpgradeFeature = "Disappearing Messages Timer"
                         }
                     )
@@ -1055,10 +1199,10 @@ fun SettingsTabContent(
                     SettingsSwitchRow(
                         icon = Icons.Default.Bolt,
                         title = "Real-Time Live Text (Default)",
-                        subtitle = if (isProActive) "Stream typed text live & auto-send without tapping Send" else "Pro Pack required for Live Text",
-                        checked = defaultRealtimeText && isProActive,
+                        subtitle = if (hasLiveText) "Stream typed text live & auto-send without tapping Send" else "Plus or Pro required for Live Text",
+                        checked = defaultRealtimeText && hasLiveText,
                         onCheckedChange = { enabled ->
-                            if (enabled && !isProActive) {
+                            if (enabled && !hasLiveText) {
                                 proUpgradeFeature = "Real-Time Live Text"
                             } else {
                                 chatPreferences.setDefaultRealtimeText(enabled)
@@ -1082,11 +1226,16 @@ fun SettingsTabContent(
                         subtitle = if (isAppLockEnabled) "App locked with PIN / Biometrics" else "Require PIN or biometrics on launch",
                         checked = isAppLockEnabled,
                         onCheckedChange = { checked ->
-                            if (checked && !hasPinSet) {
-                                pendingPinPurpose = "app"
+                            if (checked) {
+                                if (!hasPinSet) {
+                                    pendingPinPurpose = "app"
+                                    showSetPinDialog = true
+                                } else {
+                                    appLockManager.setAppLockEnabled(true)
+                                }
+                            } else if (isAppLockEnabled) {
+                                pendingPinPurpose = "disable_app"
                                 showSetPinDialog = true
-                            } else {
-                                appLockManager.setAppLockEnabled(checked)
                             }
                         }
                     )
@@ -1097,11 +1246,16 @@ fun SettingsTabContent(
                         subtitle = if (isVaultLockEnabled) "Vault tab requires unlock" else "Lock Vault separately from chats",
                         checked = isVaultLockEnabled,
                         onCheckedChange = { checked ->
-                            if (checked && !hasPinSet) {
-                                pendingPinPurpose = "vault"
+                            if (checked) {
+                                if (!hasPinSet) {
+                                    pendingPinPurpose = "vault"
+                                    showSetPinDialog = true
+                                } else {
+                                    appLockManager.setVaultLockEnabled(true)
+                                }
+                            } else if (isVaultLockEnabled) {
+                                pendingPinPurpose = "disable_vault"
                                 showSetPinDialog = true
-                            } else {
-                                appLockManager.setVaultLockEnabled(checked)
                             }
                         }
                     )
@@ -1225,9 +1379,9 @@ fun SettingsTabContent(
                     SettingsNavRow(
                         icon = Icons.Default.Palette,
                         title = "Theme",
-                        subtitle = if (isProActive) themeMode.label else "${themeMode.label} • Pro Pack",
+                        subtitle = if (hasPremiumThemes) themeMode.label else "${themeMode.label} • Plus/Pro",
                         onClick = {
-                            if (isProActive) showThemeDialog = true
+                            if (hasPremiumThemes) showThemeDialog = true
                             else proUpgradeFeature = "Custom Themes"
                         }
                     )
@@ -1235,9 +1389,9 @@ fun SettingsTabContent(
                     SettingsNavRow(
                         icon = Icons.Default.ColorLens,
                         title = "Accent Color",
-                        subtitle = if (isProActive) accentColor.label else "${accentColor.label} • Pro Pack",
+                        subtitle = if (hasPremiumThemes) accentColor.label else "${accentColor.label} • Plus/Pro",
                         onClick = {
-                            if (isProActive) showAccentDialog = true
+                            if (hasPremiumThemes) showAccentDialog = true
                             else proUpgradeFeature = "Custom Accent Colors"
                         }
                     )
@@ -1245,9 +1399,9 @@ fun SettingsTabContent(
                     SettingsNavRow(
                         icon = Icons.Default.Wallpaper,
                         title = "Chat Wallpaper",
-                        subtitle = if (isProActive) wallpaper.label else "${wallpaper.label} • Pro Pack",
+                        subtitle = if (hasPremiumThemes) wallpaper.label else "${wallpaper.label} • Plus/Pro",
                         onClick = {
-                            if (isProActive) showWallpaperDialog = true
+                            if (hasPremiumThemes) showWallpaperDialog = true
                             else proUpgradeFeature = "Custom Chat Wallpapers"
                         }
                     )

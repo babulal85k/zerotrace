@@ -6,6 +6,9 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.InvitationRecord
+import com.connect.chat.data.local.models.InviteRedemptionEvent
+import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
@@ -15,7 +18,6 @@ import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.data.local.models.User
 import com.connect.chat.data.local.models.VaultFileItem
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import java.util.UUID
 
@@ -254,15 +256,65 @@ class LocalChatRepository(
 
     override suspend fun getContact(contactId: String): Contact? = database.getContact(contactId)
 
+    private fun mergeContactPreservingDetails(existing: Contact?, incoming: Contact): Contact {
+        if (existing == null) return incoming
+        val incomingHandle = incoming.phoneOrHandle.trim()
+        val existingHandle = existing.phoneOrHandle.trim()
+        val resolvedHandle = when {
+            existingHandle.isBlank() || existingHandle == existing.id || existingHandle.startsWith("ZeroTrace ID") ->
+                incomingHandle.ifBlank { existingHandle }
+            incomingHandle.isNotBlank() &&
+                incomingHandle != incoming.id &&
+                !incomingHandle.startsWith("ZeroTrace ID") &&
+                incomingHandle != "Connected via Invite" ->
+                incomingHandle
+            else -> existingHandle
+        }
+
+        val incomingStatus = incoming.statusMessage.trim()
+        val existingStatus = existing.statusMessage.trim()
+        val isPlaceholderStatus = { s: String ->
+            s.isBlank() ||
+                s.startsWith("Matched by ") ||
+                s == "Matched via contacts" ||
+                s == "Discoverable user" ||
+                s == "Save ID to chat & call" ||
+                s == "ZeroTrace User • Device-Only" ||
+                s == "Available"
+        }
+        val resolvedStatus = when {
+            !isPlaceholderStatus(existingStatus) -> existingStatus
+            incomingStatus.isNotBlank() -> incomingStatus
+            else -> existingStatus
+        }
+
+        return existing.copy(
+            name = incoming.name.trim().takeIf {
+                it.isNotBlank() && it != "ZeroTrace User" && it != incoming.id
+            } ?: existing.name.ifBlank { incoming.name.ifBlank { "ZeroTrace User" } },
+            phoneOrHandle = resolvedHandle,
+            email = existing.email.ifBlank { incoming.email },
+            phoneNumber = existing.phoneNumber.ifBlank { incoming.phoneNumber },
+            statusMessage = resolvedStatus,
+            avatarSeed = incoming.avatarSeed.ifBlank { existing.avatarSeed }.ifBlank { existing.id },
+            lastSeen = maxOf(existing.lastSeen, incoming.lastSeen),
+            isOnline = existing.isOnline || incoming.isOnline,
+            isSaved = existing.isSaved || incoming.isSaved,
+            isBlocked = existing.isBlocked || incoming.isBlocked
+        )
+    }
+
     override suspend fun saveContact(contact: Contact) {
-        database.saveContact(contact)
+        val merged = mergeContactPreservingDetails(database.getContact(contact.id), contact)
+        database.saveContact(merged)
         if (com.connect.chat.ConnectApp.isInitialized) {
             com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
-                peerId = contact.id,
-                approved = contact.isSaved && !contact.isBlocked
+                peerId = merged.id,
+                approved = merged.isSaved && !merged.isBlocked,
+                contact = merged
             )
-            if (contact.isBlocked) {
-                com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactBlock(contact.id, true)
+            if (merged.isBlocked) {
+                com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactBlock(merged.id, true)
             }
         }
     }
@@ -273,7 +325,8 @@ class LocalChatRepository(
         if (com.connect.chat.ConnectApp.isInitialized) {
             com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
                 peerId = contactId,
-                approved = contact?.isBlocked != true
+                approved = contact?.isBlocked != true,
+                contact = contact
             )
         }
     }
@@ -442,32 +495,36 @@ class LocalChatRepository(
         val parsedEmail = cleanHandle?.takeIf { it.contains("@") }?.lowercase() ?: ""
         val parsedPhone = cleanHandle?.takeIf { !it.contains("@") } ?: ""
 
-        if (existing == null) {
-            database.saveContact(
-                Contact(
-                    id = callerId,
-                    name = callerName.ifBlank { cleanHandle ?: "ZeroTrace User" },
-                    phoneOrHandle = cleanHandle ?: callerId,
-                    email = parsedEmail,
-                    phoneNumber = parsedPhone,
-                    statusMessage = "ZeroTrace User • Device-Only",
-                    avatarSeed = callerId,
-                    lastSeen = System.currentTimeMillis(),
-                    isOnline = true,
-                    isSaved = markSaved
-                )
+        val saved = if (existing == null) {
+            Contact(
+                id = callerId,
+                name = callerName.ifBlank { cleanHandle ?: "ZeroTrace User" },
+                phoneOrHandle = cleanHandle ?: callerId,
+                email = parsedEmail,
+                phoneNumber = parsedPhone,
+                statusMessage = "ZeroTrace User • Device-Only",
+                avatarSeed = callerId,
+                lastSeen = System.currentTimeMillis(),
+                isOnline = true,
+                isSaved = markSaved
             )
         } else {
-            database.saveContact(
-                existing.copy(
-                    name = callerName.ifBlank { existing.name },
-                    phoneOrHandle = cleanHandle ?: existing.phoneOrHandle,
-                    email = existing.email.ifBlank { parsedEmail },
-                    phoneNumber = existing.phoneNumber.ifBlank { parsedPhone },
-                    isOnline = true,
-                    lastSeen = System.currentTimeMillis(),
-                    isSaved = existing.isSaved || markSaved
-                )
+            existing.copy(
+                name = callerName.ifBlank { existing.name },
+                phoneOrHandle = cleanHandle ?: existing.phoneOrHandle,
+                email = existing.email.ifBlank { parsedEmail },
+                phoneNumber = existing.phoneNumber.ifBlank { parsedPhone },
+                isOnline = true,
+                lastSeen = System.currentTimeMillis(),
+                isSaved = existing.isSaved || markSaved
+            )
+        }
+        database.saveContact(saved)
+        if (saved.isSaved && !saved.isBlocked && com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
+                peerId = saved.id,
+                approved = true,
+                contact = saved
             )
         }
     }
@@ -532,12 +589,15 @@ class LocalChatRepository(
 
     override suspend fun startOrGetConversation(contact: Contact): String {
         val existing = database.getContact(contact.id)
-        val merged = if (existing != null) {
-            contact.copy(isSaved = existing.isSaved || contact.isSaved)
-        } else {
-            contact
-        }
+        val merged = mergeContactPreservingDetails(existing, contact)
         database.saveContact(merged)
+        if (merged.isSaved && !merged.isBlocked && com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
+                peerId = merged.id,
+                approved = true,
+                contact = merged
+            )
+        }
         val existingConvs = database.getAllConversations()
         val match = existingConvs.find { it.contactId == contact.id }
         if (match != null) {
@@ -674,5 +734,99 @@ class LocalChatRepository(
 
     override suspend fun seedSampleData() {
         database.seedSampleDataIfEmpty()
+    }
+
+    // --- Invite Friends Persistence ---
+
+    fun getInvitationsFlow(inviterUid: String): Flow<List<InvitationRecord>> = flow {
+        emit(database.getInvitationsForUser(inviterUid))
+        database.dbChangeTrigger.collect {
+            emit(database.getInvitationsForUser(inviterUid))
+        }
+    }
+
+    fun getInviteRedemptionsFlow(): Flow<List<InviteRedemptionEvent>> = flow {
+        emit(database.getAllInviteRedemptions())
+        database.dbChangeTrigger.collect {
+            emit(database.getAllInviteRedemptions())
+        }
+    }
+
+    suspend fun upsertInvitation(record: InvitationRecord) {
+        database.upsertInvitation(record)
+    }
+
+    suspend fun getInvitationById(inviteId: String): InvitationRecord? =
+        database.getInvitationById(inviteId)
+
+    suspend fun getInvitationsForUser(inviterUid: String): List<InvitationRecord> =
+        database.getInvitationsForUser(inviterUid)
+
+    suspend fun getActiveInvitationForRecipientHash(
+        inviterUid: String,
+        recipientKeyHash: String
+    ): InvitationRecord? = database.getActiveInvitationForRecipientHash(inviterUid, recipientKeyHash)
+
+    suspend fun markInvitationRevoked(inviteId: String, revokedAt: Long = System.currentTimeMillis()) {
+        database.markInvitationRevoked(inviteId, revokedAt)
+    }
+
+    suspend fun updateInvitationUsage(
+        inviteId: String,
+        usedCount: Int,
+        lastUsedAt: Long,
+        status: InviteStatus
+    ) {
+        database.updateInvitationUsage(inviteId, usedCount, lastUsedAt, status)
+    }
+
+    suspend fun upsertInviteRedemption(event: InviteRedemptionEvent) {
+        database.upsertInviteRedemption(event)
+    }
+
+    /**
+     * Merges remotely backed-up saved contacts and block flags into the local SQLite database
+     * without overwriting richer local contact metadata or un-saving existing local contacts.
+     */
+    suspend fun mergeRemoteSavedContacts(
+        remoteSaved: List<Contact>,
+        remoteBlockedIds: Set<String>
+    ) {
+        for (remote in remoteSaved) {
+            if (remote.id.isBlank() || remote.id in remoteBlockedIds) continue
+            val existing = database.getContact(remote.id)
+            val merged = mergeContactPreservingDetails(
+                existing = existing,
+                incoming = remote.copy(isSaved = true)
+            )
+            database.saveContact(merged)
+        }
+        for (blockedId in remoteBlockedIds) {
+            if (blockedId.isBlank()) continue
+            val existing = database.getContact(blockedId)
+            if (existing != null && !existing.isBlocked) {
+                database.setContactBlocked(blockedId, true)
+            }
+        }
+    }
+
+    /**
+     * Saves an invited peer into the local Contact list AFTER explicit user consent,
+     * strictly WITHOUT creating a Conversation or sending any automatic message.
+     */
+    suspend fun saveInvitedContactWithoutConversation(contact: Contact) {
+        val existing = database.getContact(contact.id)
+        val merged = mergeContactPreservingDetails(
+            existing = existing,
+            incoming = contact.copy(isSaved = true, isBlocked = false)
+        ).copy(isBlocked = false)
+        database.saveContact(merged)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.firebaseRelay.syncContactRelationship(
+                peerId = merged.id,
+                approved = true,
+                contact = merged
+            )
+        }
     }
 }

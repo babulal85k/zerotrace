@@ -104,7 +104,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.connect.chat.ConnectApp
 import com.connect.chat.R
+import com.connect.chat.data.local.AppLockManager
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.PinVerificationResult
 import com.connect.chat.data.local.VaultCryptoManager
 import com.connect.chat.data.local.VaultEncryptionVerification
 import com.connect.chat.data.local.models.Message
@@ -112,10 +114,14 @@ import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.data.local.models.VaultCategory
 import com.connect.chat.data.local.models.VaultFileItem
+import com.connect.chat.monetization.model.MonetizationFeature
+import com.connect.chat.monetization.model.VerifiedEntitlements
 import com.connect.chat.ui.common.BiometricHelper
 import com.connect.chat.ui.common.PinEntryDialog
+import com.connect.chat.ui.common.formatLockoutDuration
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.components.ZeroTraceStatusChip
+import kotlinx.coroutines.delay
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
@@ -140,7 +146,8 @@ private enum class VaultTabSection(val label: String, val category: VaultCategor
 @Composable
 fun VaultTabContent(
     storageStats: StorageStats,
-    isProActive: Boolean = true,
+    entitlements: VerifiedEntitlements = VerifiedEntitlements(),
+    subscriptionsMenuEnabled: Boolean = true,
     onUpgradeToPro: () -> Unit = {},
     onClearCache: () -> Unit,
     onReseedSampleData: () -> Unit
@@ -151,64 +158,7 @@ fun VaultTabContent(
     val repository = app.repository
     val appLockManager = app.appLockManager
     val scope = rememberCoroutineScope()
-
-    if (!isProActive) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true) {
-                Column(
-                    modifier = Modifier.padding(22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(tokens.primaryAccent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = tokens.primaryAccent,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    Text(
-                        text = "Encrypted Vault • ZeroTrace Pro",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.primaryText
-                    )
-                    Text(
-                        text = "AES-256-GCM hardware-backed Vault storage (${storageStats.vaultEncryptedFilesCount} files) is exclusive to Monthly & Yearly Pro subscribers.",
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp,
-                        color = tokens.secondaryText
-                    )
-                    Button(
-                        onClick = onUpgradeToPro,
-                        shape = ZeroTraceRadius.buttonShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tokens.primaryAccent,
-                            contentColor = tokens.onAccent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Text("Subscribe Monthly / Yearly Pro", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-        return
-    }
+    val hasAdvancedStorage = entitlements.hasFeature(MonetizationFeature.ADVANCED_FILE_MANAGEMENT)
 
     val vaultFiles by repository.getVaultFilesFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val chatMedia by repository.getAllMediaMessagesFlow().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -220,7 +170,7 @@ fun VaultTabContent(
     if (isVaultLockEnabled && isVaultLocked) {
         VaultLockGate(
             isBiometricEnabled = isBiometricEnabled,
-            onVerifyPin = { pin -> appLockManager.verifyPin(pin) },
+            appLockManager = appLockManager,
             onUnlocked = { appLockManager.unlockVault() }
         )
         return
@@ -509,11 +459,21 @@ fun VaultTabContent(
                                 ZeroTraceStatusChip(text = "AES-256-GCM")
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Android Keystore",
+                                    text = "${entitlements.tier.displayName} • ${entitlements.storageQuotaMb} MB quota",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.secondaryText
                                 )
+                            }
+                        }
+                        if (!hasAdvancedStorage && subscriptionsMenuEnabled) {
+                            OutlinedButton(
+                                onClick = onUpgradeToPro,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.75.dp, tokens.primaryAccent.copy(alpha = 0.5f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Expand", fontSize = 11.sp, color = tokens.primaryAccent, fontWeight = FontWeight.Bold)
                             }
                         }
                         Surface(
@@ -909,13 +869,27 @@ fun VaultTabContent(
 @Composable
 private fun VaultLockGate(
     isBiometricEnabled: Boolean,
-    onVerifyPin: (String) -> Boolean,
+    appLockManager: AppLockManager,
     onUnlocked: () -> Unit
 ) {
     val context = LocalContext.current
     val tokens = LocalZeroTraceTokens.current
+    val scope = rememberCoroutineScope()
+    val lockoutState by appLockManager.lockoutState.collectAsStateWithLifecycle()
     var pinInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        appLockManager.refreshLockoutState()
+    }
+
+    LaunchedEffect(lockoutState.isLockedOut, lockoutState.remainingLockoutMs) {
+        if (lockoutState.isLockedOut) {
+            delay(1_000L)
+            appLockManager.refreshLockoutState()
+        }
+    }
 
     val keyguardManager = remember(context) {
         context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -948,6 +922,12 @@ private fun VaultLockGate(
 
     LaunchedEffect(canBiometric) {
         if (canBiometric) triggerBio()
+    }
+
+    val lockoutWarning = if (lockoutState.isLockedOut) {
+        "Too many incorrect attempts. Try again in ${formatLockoutDuration(lockoutState.remainingLockoutMs)}."
+    } else {
+        null
     }
 
     Box(
@@ -990,6 +970,7 @@ private fun VaultLockGate(
                         }
                     },
                     label = { Text("Enter Vault PIN") },
+                    enabled = !isVerifying,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
@@ -997,15 +978,47 @@ private fun VaultLockGate(
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tokens.primaryAccent),
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (errorText != null) {
+                val displayedError = lockoutWarning ?: errorText
+                if (displayedError != null) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(errorText!!, fontSize = 12.sp, color = tokens.error)
+                    Text(displayedError, fontSize = 12.sp, color = tokens.error)
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
+                    enabled = !isVerifying && !lockoutState.isLockedOut,
                     onClick = {
-                        if (onVerifyPin(pinInput)) onUnlocked()
-                        else errorText = "Incorrect PIN"
+                        if (pinInput.length < 4) {
+                            errorText = "Enter your 4-6 digit PIN."
+                            return@Button
+                        }
+                        isVerifying = true
+                        scope.launch {
+                            val result = appLockManager.verifyPinAsync(pinInput)
+                            isVerifying = false
+                            when (result) {
+                                is PinVerificationResult.Success -> {
+                                    if (!result.migrationError.isNullOrBlank()) {
+                                        Toast.makeText(context, result.migrationError, Toast.LENGTH_LONG).show()
+                                    }
+                                    pinInput = ""
+                                    onUnlocked()
+                                }
+                                is PinVerificationResult.IncorrectPin -> {
+                                    errorText = if (result.remainingLockoutMs > 0L) {
+                                        "Too many incorrect attempts. Try again in ${formatLockoutDuration(result.remainingLockoutMs)}."
+                                    } else {
+                                        "Incorrect PIN"
+                                    }
+                                }
+                                is PinVerificationResult.LockedOut -> {
+                                    errorText = "Too many incorrect attempts. Try again in ${formatLockoutDuration(result.remainingLockoutMs)}."
+                                }
+                                is PinVerificationResult.CorruptedRecord,
+                                is PinVerificationResult.NoPinSet -> {
+                                    errorText = "Unable to verify PIN. Use biometrics or try again."
+                                }
+                            }
+                        }
                     },
                     shape = ZeroTraceRadius.buttonShape,
                     colors = ButtonDefaults.buttonColors(
@@ -1016,12 +1029,13 @@ private fun VaultLockGate(
                         .fillMaxWidth()
                         .height(48.dp)
                 ) {
-                    Text("Unlock Vault", fontWeight = FontWeight.Bold)
+                    Text(if (isVerifying) "Verifying..." else "Unlock Vault", fontWeight = FontWeight.Bold)
                 }
                 if (canBiometric) {
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { triggerBio() },
+                        enabled = !isVerifying,
                         shape = ZeroTraceRadius.buttonShape,
                         modifier = Modifier
                             .fillMaxWidth()

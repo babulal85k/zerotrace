@@ -1,0 +1,277 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — ZeroTrace Monetization Platform
+// ===============================================================
+//
+// Collection: subscriptionCatalog/{planId}
+//   - planId: string (required, e.g. 'free', 'plus', 'pro', 'business', 'enterprise')
+//   - tier: string (required: FREE | PLUS | PRO | BUSINESS | ENTERPRISE)
+//   - productId: string (optional, e.g. 'zerotrace_plus', 'zerotrace_pro', 'zerotrace_business')
+//   - active: bool (required)
+//   - Server-managed only (clients read when authenticated).
+//
+// Collection: playPurchases/{tokenHash}
+//   - tokenHash: string (SHA-256 of Play purchaseToken)
+//   - uid: string (owner UID)
+//   - productId: string
+//   - basePlanId: string (monthly | yearly)
+//   - subscriptionState: string
+//   - Server-managed only (no client writes; admin/finance read-only).
+//
+// Collection: subscriptionEvents/{eventId}
+//   - eventId: string
+//   - uid: string
+//   - source: string (PLAY_RTDN | PLAY_VERIFY | ADMIN_GRANT | BUSINESS_SEAT)
+//   - eventType: string
+//   - Server-managed only.
+//
+// Collection: businesses/{businessId}
+//   - businessId: string
+//   - ownerUid: string
+//   - memberUids: list<string>
+//   - seatLimit: int
+//   - status: string (ACTIVE | GRACE | ON_HOLD | SUSPENDED | EXPIRED)
+//   - Server-managed writes; readable only by members, owner, or authorized admins.
+//
+// Collection: businessInvitations/{inviteId}
+//   - inviteId: string
+//   - businessId: string
+//   - inviterUid: string
+//   - targetUid: string (optional)
+//   - targetEmailHash: string (optional)
+//   - role: string (OWNER | ADMIN | AGENT | ANALYST)
+//   - status: string (PENDING | ACCEPTED | REVOKED | EXPIRED)
+//   - Server-managed writes; readable by inviter, targetUid, business members, or admins.
+//
+// Collection: promotionalGrants/{grantId}
+//   - grantId: string
+//   - targetUid: string
+//   - tier: string (PLUS | PRO | BUSINESS)
+//   - status: string (ACTIVE | REVOKED | EXPIRED)
+//   - Server-managed writes; readable by targetUid or admins.
+//
+// Collection: adConfiguration/{configId} (doc 'global')
+//   - enabled: bool
+//   - placements: map
+//   - Server-managed writes; readable by authenticated clients.
+//
+// Collection: adEvents/{eventId}
+//   - uid: string
+//   - placement: string
+//   - eventType: string
+//   - Server-managed writes; readable by finance/admin roles.
+//
+// Collection: admin/{docId} and subcollections:
+//   - admin/revenueDaily (+ /days/{dayKey})
+//   - admin/revenueMonthly (+ /months/{monthKey})
+//   - admin/dashboardMetrics
+//   - admin/auditLogs (+ /entries/{logId})
+//   - Server-managed writes; readable only by authorized admin/finance custom claims.
+//
+// Subcollection: users/{uid}/monetization/{docId}
+//   - users/{uid}/monetization/subscription (server-managed, owner read-only)
+//   - users/{uid}/monetization/entitlements (server-managed, owner read-only)
+//   - users/{uid}/monetization/adPreferences (owner read/write validated, admin read)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Authentication & Custom Claims RBAC Helpers
+    // Never rely on client-writable Firestore docs for admin elevation.
+    // ---------------------------------------------------------------
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.super_admin == true ||
+        request.auth.token.role == 'super_admin'
+      );
+    }
+
+    function isSubscriptionManager() {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        request.auth.token.role == 'subscription_manager'
+      );
+    }
+
+    function isFinanceViewer() {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        request.auth.token.role == 'subscription_manager' ||
+        request.auth.token.role == 'finance_readonly'
+      );
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function uidNotModified(userId) {
+      return request.resource.data.uid == userId &&
+        (!('uid' in resource.data) || resource.data.uid == userId);
+    }
+
+    function isValidAdPreferences(data, userId) {
+      let allowed = [
+        'uid',
+        'personalizedAdsConsent',
+        'umpConsentStatus',
+        'nonPersonalizedOnly',
+        'privacyOptionsAvailable',
+        'updatedAt',
+        'schemaVersion'
+      ];
+      let validStatuses = ['UNKNOWN', 'REQUIRED', 'NOT_REQUIRED', 'OBTAINED'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(['uid', 'personalizedAdsConsent', 'umpConsentStatus', 'nonPersonalizedOnly', 'updatedAt', 'schemaVersion']) &&
+        data.uid is string && data.uid == userId &&
+        data.personalizedAdsConsent is bool &&
+        data.umpConsentStatus is string && data.umpConsentStatus in validStatuses &&
+        data.nonPersonalizedOnly is bool &&
+        (!('privacyOptionsAvailable' in data) || data.privacyOptionsAvailable is bool) &&
+        (data.updatedAt is int || data.updatedAt is timestamp) &&
+        data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10;
+    }
+
+    // ---------------------------------------------------------------
+    // Public-authenticated catalog & global ad configuration (read-only)
+    // ---------------------------------------------------------------
+    match /subscriptionCatalog/{planId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    match /adConfiguration/{configId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Server-issued billing, events & promotional grants
+    // Clients can NEVER write purchase verification or entitlements.
+    // ---------------------------------------------------------------
+    match /playPurchases/{tokenHash} {
+      allow read: if isFinanceViewer() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /subscriptionEvents/{eventId} {
+      allow read: if isFinanceViewer() || (isAuthenticated() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /promotionalGrants/{grantId} {
+      allow read: if isSubscriptionManager() || isFinanceViewer() || (isAuthenticated() && resource.data.targetUid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /adEvents/{eventId} {
+      allow read: if isFinanceViewer();
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Business accounts & staff invitations
+    // ---------------------------------------------------------------
+    match /businesses/{businessId} {
+      allow read: if isFinanceViewer() || (
+        isAuthenticated() && (
+          resource.data.ownerUid == request.auth.uid ||
+          (resource.data.memberUids is list && request.auth.uid in resource.data.memberUids)
+        )
+      );
+      allow write: if false;
+
+      match /members/{memberUid} {
+        allow read: if isFinanceViewer() || isOwner(memberUid) || (
+          isAuthenticated() &&
+          get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid
+        );
+        allow write: if false;
+      }
+
+      match /customers/{customerId} {
+        allow read: if isAuthenticated() && (
+          get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid ||
+          request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.memberUids
+        );
+        allow write: if false;
+      }
+    }
+
+    match /businessInvitations/{inviteId} {
+      allow read: if isSubscriptionManager() || (
+        isAuthenticated() && (
+          resource.data.inviterUid == request.auth.uid ||
+          resource.data.targetUid == request.auth.uid
+        )
+      );
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Super Admin & Finance Analytics Collections
+    // ---------------------------------------------------------------
+    match /admin/{docId} {
+      allow read: if docId == 'auditLogs'
+        ? isSuperAdmin()
+        : isFinanceViewer();
+      allow write: if false;
+
+      match /days/{dayKey} {
+        allow read: if isFinanceViewer();
+        allow write: if false;
+      }
+
+      match /months/{monthKey} {
+        allow read: if isFinanceViewer();
+        allow write: if false;
+      }
+
+      match /entries/{entryId} {
+        allow read: if isSuperAdmin();
+        allow write: if false;
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // User Monetization Subcollection
+    // ---------------------------------------------------------------
+    match /users/{userId}/monetization/subscription {
+      allow read: if isOwner(userId) || isFinanceViewer();
+      allow write: if false;
+    }
+
+    match /users/{userId}/monetization/entitlements {
+      allow read: if isOwner(userId) || isFinanceViewer();
+      allow write: if false;
+    }
+
+    match /users/{userId}/monetization/adPreferences {
+      allow read: if isOwner(userId) || isFinanceViewer();
+      allow create: if isOwner(userId) && isValidAdPreferences(request.resource.data, userId);
+      allow update: if isOwner(userId) && uidNotModified(userId) && isValidAdPreferences(request.resource.data, userId);
+      allow delete: if false;
+    }
+  }
+}

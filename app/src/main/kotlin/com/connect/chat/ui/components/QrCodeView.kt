@@ -64,7 +64,7 @@ fun QrCodeView(
 /**
  * Pure Kotlin QR Code encoder (ISO/IEC 18004, Byte mode, ECC Level M, Versions 1..6).
  */
-private object QrEncoder {
+internal object QrEncoder {
     // Version capacity (Byte mode, ECC Level M): total codewords, ecc codewords, data bytes max
     private class VersionSpec(
         val version: Int,

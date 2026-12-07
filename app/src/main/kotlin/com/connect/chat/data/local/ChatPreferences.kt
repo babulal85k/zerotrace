@@ -342,6 +342,42 @@ class ChatPreferences(
         activeDiscoverabilityUid = ""
     }
 
+    fun savePendingInvite(token: String, referralCode: String) {
+        prefs.edit {
+            putString(KEY_PENDING_INVITE_TOKEN, token.trim())
+            putString(KEY_PENDING_INVITE_CODE, referralCode.trim())
+        }
+    }
+
+    fun getPendingInvite(): Pair<String, String>? {
+        val token = prefs.getString(KEY_PENDING_INVITE_TOKEN, "").orEmpty()
+        val code = prefs.getString(KEY_PENDING_INVITE_CODE, "").orEmpty()
+        return if (token.isNotBlank() || code.isNotBlank()) token to code else null
+    }
+
+    fun clearPendingInvite() {
+        prefs.edit {
+            remove(KEY_PENDING_INVITE_TOKEN)
+            remove(KEY_PENDING_INVITE_CODE)
+        }
+    }
+
+    fun isInstallReferrerChecked(): Boolean = prefs.getBoolean(KEY_INSTALL_REFERRER_CHECKED, false)
+
+    fun setInstallReferrerChecked(checked: Boolean) {
+        prefs.edit { putBoolean(KEY_INSTALL_REFERRER_CHECKED, checked) }
+    }
+
+    fun setPostRegistrationReferralPromptPending(uid: String, pending: Boolean) {
+        if (uid.isBlank()) return
+        prefs.edit { putBoolean("post_reg_ref_prompt_$uid", pending) }
+    }
+
+    fun isPostRegistrationReferralPromptPending(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return prefs.getBoolean("post_reg_ref_prompt_$uid", false)
+    }
+
     private fun chatKey(conversationId: String): String = "realtime_$conversationId"
     private fun disappearingKey(conversationId: String): String = "disappearing_$conversationId"
 
@@ -360,5 +396,8 @@ class ChatPreferences(
         private const val KEY_FONT_SCALE = "font_scale"
         private const val KEY_REDUCE_ANIMATIONS = "reduce_animations"
         private const val KEY_RECENT_SEARCHES = "recent_searches"
+        private const val KEY_PENDING_INVITE_TOKEN = "pending_invite_token"
+        private const val KEY_PENDING_INVITE_CODE = "pending_invite_code"
+        private const val KEY_INSTALL_REFERRER_CHECKED = "install_referrer_checked"
     }
 }

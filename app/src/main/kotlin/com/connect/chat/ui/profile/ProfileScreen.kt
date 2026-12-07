@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -93,7 +94,8 @@ import com.connect.chat.ui.theme.blueGlow
 fun ProfileScreen(
     onBackClick: () -> Unit,
     onOpenPrivacyInfo: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenInviteFriends: () -> Unit = {}
 ) {
     val context = LocalContext.current
     fun copyText(label: String, value: String) {
@@ -525,6 +527,19 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Share", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onOpenInviteFriends,
+                                shape = ZeroTraceRadius.buttonShape,
+                                border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                            ) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Invite Friends (Links, QR & Referral Code)", color = tokens.primaryAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

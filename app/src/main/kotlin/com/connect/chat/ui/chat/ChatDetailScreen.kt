@@ -148,6 +148,7 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.monetization.model.MonetizationFeature
 import com.connect.chat.ui.common.AbuseReportDialog
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
@@ -210,8 +211,11 @@ fun ChatDetailScreen(
     val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
     val contactAvatarPhotos by relayManager.contactAvatarPhotos.collectAsStateWithLifecycle()
     val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
+    val systemConfig by relayManager.systemConfig.collectAsStateWithLifecycle()
+    val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
     val userModeration by relayManager.currentUserModeration.collectAsStateWithLifecycle()
-    val isProActive = userSubscription.isProActive()
+    val hasLiveText = verifiedEntitlements.hasFeature(MonetizationFeature.LIVE_TEXT)
+    val hasDisappearingTimers = verifiedEntitlements.hasFeature(MonetizationFeature.DISAPPEARING_TIMERS)
     val incomingLiveDraft = incomingDrafts[contactId]
     val livePresence = contactPresence[contactId]
     val isContactOnline = livePresence?.isOnline ?: false
@@ -383,7 +387,7 @@ fun ChatDetailScreen(
     }
 
     fun toggleRealtimeMode(enable: Boolean) {
-        if (enable && !isProActive) {
+        if (enable && !hasLiveText) {
             proUpgradeFeature = "Real-Time Live Text"
             return
         }
@@ -772,11 +776,20 @@ fun ChatDetailScreen(
     }
 
     proUpgradeFeature?.let { feature ->
-        ProUpgradeSheet(
-            featureName = feature,
-            subscription = userSubscription,
-            onDismiss = { proUpgradeFeature = null }
-        )
+        if (systemConfig.subscriptionsMenuEnabled) {
+            ProUpgradeSheet(
+                featureName = feature,
+                subscription = userSubscription,
+                onDismiss = { proUpgradeFeature = null }
+            )
+        } else {
+            proUpgradeFeature = null
+            Toast.makeText(
+                context,
+                "$feature requires an active plan assigned by your administrator.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     reportTargetMessage?.let { targetMsg ->
@@ -1173,10 +1186,6 @@ fun ChatDetailScreen(
                                             Toast.makeText(context, "Calling is restricted by an administrator.", Toast.LENGTH_LONG).show()
                                             return@clickable
                                         }
-                                        if (!isProActive) {
-                                            proUpgradeFeature = "HD Video Calling"
-                                            return@clickable
-                                        }
                                         if (PermissionUtils.hasVideoCallPermissions(context)) {
                                             callManager.startCall(contactId, contactName, contactId, CallType.VIDEO)
                                             onStartVideoCall()
@@ -1271,7 +1280,7 @@ fun ChatDetailScreen(
                                         },
                                         onClick = {
                                             showMoreMenu = false
-                                            if (isProActive) {
+                                            if (hasDisappearingTimers) {
                                                 showDisappearingTimerDialog = true
                                             } else {
                                                 proUpgradeFeature = "Disappearing Messages Timer"

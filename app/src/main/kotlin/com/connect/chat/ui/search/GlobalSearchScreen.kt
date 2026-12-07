@@ -89,6 +89,8 @@ import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.DiscoverySearchChannel
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.monetization.ZeroTraceSponsoredAdCard
+import com.connect.chat.monetization.model.AdSurface
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.components.SkeletonConversationList
 import com.connect.chat.ui.components.ZeroTraceSectionTag
@@ -156,7 +158,12 @@ fun GlobalSearchScreen(
     val timeFormatter = remember { SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault()) }
 
     val blockedIds = remember(contacts) { contacts.filter { it.isBlocked }.map { it.id }.toSet() }
-    val savedContacts = remember(contacts) { contacts.filter { it.isSaved && !it.isBlocked } }
+    val savedContacts = remember(contacts) {
+        val demoIds = setOf("c_sarah", "c_alex", "c_connect_team")
+        contacts
+            .filter { it.isSaved && !it.isBlocked }
+            .sortedWith(compareBy<Contact> { it.id in demoIds }.thenBy { it.name.lowercase() })
+    }
     val savedIds = remember(savedContacts) { savedContacts.map { it.id }.toSet() }
 
     fun resolveChannelForQuery(raw: String): DiscoverySearchChannel {
@@ -254,7 +261,9 @@ fun GlobalSearchScreen(
     val visibleConvs = if (showChats) matchingConversations else emptyList()
     val visibleContacts = if (showContacts) matchingContacts else emptyList()
     val visibleMessages = if (showMessages) messageMatches else emptyList()
-    val visibleDirectory = if (showDirectory) directoryMatches else emptyList()
+    val visibleDirectory = if (showDirectory) {
+        directoryMatches.filter { it.id !in savedIds && it.id !in blockedIds }
+    } else emptyList()
 
     val hasAnyResults = visibleConvs.isNotEmpty() || visibleContacts.isNotEmpty() ||
         visibleMessages.isNotEmpty() || visibleDirectory.isNotEmpty()
@@ -513,7 +522,11 @@ fun GlobalSearchScreen(
                         }
 
                         item(key = "suggestions_header") {
-                            ZeroTraceSectionTag("Quick Access", modifier = Modifier.fillMaxWidth())
+                            ZeroTraceSectionTag(
+                                label = if (savedContacts.isNotEmpty()) "Saved Contacts" else "Quick Access",
+                                trailing = if (savedContacts.isNotEmpty()) "${savedContacts.size}" else null,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
 
                         if (savedContacts.isEmpty()) {
@@ -537,7 +550,7 @@ fun GlobalSearchScreen(
                                 }
                             }
                         } else {
-                            items(savedContacts.take(6), key = { "suggest_${it.id}" }) { contact ->
+                            items(savedContacts, key = { "suggest_${it.id}" }) { contact ->
                                 SearchContactCard(
                                     contact = contact,
                                     isOnline = contactPresence[contact.id]?.isOnline ?: false,
@@ -804,6 +817,21 @@ fun GlobalSearchScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if (selectedScope == SearchScopeFilter.DIRECTORY || (selectedScope == SearchScopeFilter.ALL && query.isBlank())) {
+                        item(key = "discover_people_ad") {
+                            ZeroTraceSponsoredAdCard(
+                                surface = AdSurface.DISCOVER_PEOPLE,
+                                entitlementService = app.entitlementService,
+                                adManager = app.adManager,
+                                cardColor = tokens.surface,
+                                borderColor = tokens.divider,
+                                primaryTextColor = tokens.primaryText,
+                                secondaryTextColor = tokens.secondaryText,
+                                accentColor = tokens.primaryAccent
+                            )
                         }
                     }
                 }
