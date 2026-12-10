@@ -5,6 +5,40 @@ const { ADMIN_ROLES, TIERS, SUBSCRIPTION_STATES, SCHEMA_VERSION } = require("./m
 const { makeError } = require("./monetization/monetizationService");
 const { resolveEffectiveStatus } = require("./invitePolicy");
 
+const FEATURE_FLAG_KEYS = Object.freeze([
+  "subscriptionsMenuEnabled",
+  "messagingEnabled",
+  "mediaSharingEnabled",
+  "voiceMessagesEnabled",
+  "callsEnabled",
+  "videoCallsEnabled",
+  "statusStoriesEnabled",
+  "vaultEnabled",
+  "smartRepliesEnabled",
+  "liveTypingEnabled",
+  "messageEditingEnabled",
+  "reactionsEnabled",
+  "messageForwardingEnabled",
+  "disappearingMessagesEnabled",
+  "invitesEnabled",
+  "peopleSearchEnabled",
+  "businessFeaturesEnabled",
+]);
+
+function extractFeatureFlags(rawConfig = {}, fallbackConfig = {}) {
+  const flags = {};
+  for (const key of FEATURE_FLAG_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(rawConfig, key) && rawConfig[key] !== undefined) {
+      flags[key] = Boolean(rawConfig[key]);
+    } else if (Object.prototype.hasOwnProperty.call(fallbackConfig, key) && fallbackConfig[key] !== undefined) {
+      flags[key] = Boolean(fallbackConfig[key]);
+    } else {
+      flags[key] = true;
+    }
+  }
+  return flags;
+}
+
 function assertSuperAdmin(actor) {
   if (!actor || (!actor.super_admin && actor.role !== ADMIN_ROLES.SUPER_ADMIN)) {
     throw makeError("Super Admin privileges are required.", 403, "FORBIDDEN_ADMIN_ROLE");
@@ -87,7 +121,7 @@ async function getPlatformControlData({ firestore = null, rtdb, actor, now = Dat
     announcementText: String(rawConfig.announcementText || ""),
     announcementLevel: ["INFO", "WARNING", "CRITICAL"].includes(rawConfig.announcementLevel) ? rawConfig.announcementLevel : "INFO",
     requireProForApp: Boolean(rawConfig.requireProForApp),
-    subscriptionsMenuEnabled: rawConfig.subscriptionsMenuEnabled === undefined ? true : Boolean(rawConfig.subscriptionsMenuEnabled),
+    ...extractFeatureFlags(rawConfig),
     updatedAt: Number(rawConfig.updatedAt || 0),
     updatedBy: String(rawConfig.updatedBy || ""),
   };
@@ -340,19 +374,33 @@ async function adminUpdateSystemConfig({
   assertSuperAdmin(actor);
   if (!rtdb) throw makeError("Realtime Database unavailable.", 500, "RTDB_UNAVAILABLE");
 
+  const existingSnap = await rtdb.ref("system/config").once("value");
+  const existing = existingSnap.val() || {};
+
   const level = ["INFO", "WARNING", "CRITICAL"].includes(config.announcementLevel)
     ? config.announcementLevel
-    : "INFO";
+    : (["INFO", "WARNING", "CRITICAL"].includes(existing.announcementLevel) ? existing.announcementLevel : "INFO");
+
+  const featureFlags = extractFeatureFlags(config, existing);
+  const disabledFeatures = FEATURE_FLAG_KEYS.filter((k) => featureFlags[k] === false);
 
   const payload = {
-    maintenanceMode: Boolean(config.maintenanceMode),
-    maintenanceMessage: String(config.maintenanceMessage || "ZeroTrace is undergoing scheduled maintenance. Please check back shortly.")
+    maintenanceMode: Object.prototype.hasOwnProperty.call(config, "maintenanceMode")
+      ? Boolean(config.maintenanceMode)
+      : Boolean(existing.maintenanceMode),
+    maintenanceMessage: String(
+      config.maintenanceMessage ??
+        existing.maintenanceMessage ??
+        "ZeroTrace is undergoing scheduled maintenance. Please check back shortly."
+    )
       .trim()
       .slice(0, 400),
-    announcementText: String(config.announcementText || "").trim().slice(0, 400),
+    announcementText: String(config.announcementText ?? existing.announcementText ?? "").trim().slice(0, 400),
     announcementLevel: level,
-    requireProForApp: Boolean(config.requireProForApp),
-    subscriptionsMenuEnabled: config.subscriptionsMenuEnabled === undefined ? true : Boolean(config.subscriptionsMenuEnabled),
+    requireProForApp: Object.prototype.hasOwnProperty.call(config, "requireProForApp")
+      ? Boolean(config.requireProForApp)
+      : Boolean(existing.requireProForApp),
+    ...featureFlags,
     updatedAt: now,
     updatedBy: actor.uid,
   };
@@ -367,7 +415,7 @@ async function adminUpdateSystemConfig({
     targetType: "systemConfig",
     targetId: "global",
     targetName: "System Config",
-    detail: `maintenance=${payload.maintenanceMode}, requirePro=${payload.requireProForApp}, subsMenu=${payload.subscriptionsMenuEnabled}, level=${payload.announcementLevel}`,
+    detail: `maintenance=${payload.maintenanceMode}, requirePro=${payload.requireProForApp}, disabledFeatures=${disabledFeatures.length > 0 ? disabledFeatures.join(",") : "none"}, level=${payload.announcementLevel}`,
     detailsObj: payload,
     now,
   });

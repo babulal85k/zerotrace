@@ -6,10 +6,17 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.data.local.models.GroupBotMember
+import com.connect.chat.data.local.models.GroupDetailsPayload
+import com.connect.chat.data.local.models.GroupInfo
+import com.connect.chat.data.local.models.GroupMember
+import com.connect.chat.data.local.models.GroupNotificationPref
+import com.connect.chat.data.local.models.GroupPinnedMessage
 import com.connect.chat.data.local.models.InvitationRecord
 import com.connect.chat.data.local.models.InviteRedemptionEvent
 import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.data.local.models.Message
+import com.connect.chat.data.local.models.MessageReaction
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StatusItem
@@ -18,12 +25,21 @@ import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.data.local.models.User
 import com.connect.chat.data.local.models.VaultFileItem
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import java.util.UUID
+
+data class ReactionMutationResult(
+    val applied: MessageReaction?,
+    val previous: MessageReaction?,
+    val wasRemoved: Boolean
+)
 
 interface ChatRepository {
     fun getConversationsFlow(): Flow<List<Conversation>>
     fun getMessagesFlow(conversationId: String): Flow<List<Message>>
+    fun getReactionsFlow(conversationId: String): Flow<Map<String, List<MessageReaction>>>
     fun getCallRecordsFlow(): Flow<List<CallRecord>>
     fun getContactsFlow(): Flow<List<Contact>>
     fun getStatusesFlow(): Flow<List<StatusItem>>
@@ -65,7 +81,13 @@ interface ChatRepository {
         mediaLocalPath: String? = null,
         mediaFileName: String? = null,
         mediaMimeType: String? = null,
-        mediaSizeBytes: Long? = null
+        mediaSizeBytes: Long? = null,
+        replyToMessageId: String? = null,
+        replySenderName: String? = null,
+        replyPreview: String? = null,
+        replyType: MessageType? = null,
+        isForwarded: Boolean = false,
+        forwardedFromName: String? = null
     ): Message
     suspend fun receiveIncomingMessage(message: Message, senderName: String? = null, senderHandle: String? = null)
     suspend fun updateMessagesStatus(messageIds: List<String>, status: MessageStatus)
@@ -90,9 +112,32 @@ interface ChatRepository {
         direction: CallDirection,
         durationSeconds: Int
     )
+    suspend fun recordGroupCall(
+        callId: String,
+        groupId: String,
+        groupName: String,
+        callType: CallType,
+        direction: CallDirection,
+        durationSeconds: Int,
+        participantCount: Int,
+        callStatus: String = "ENDED"
+    )
     suspend fun deleteCallRecord(callId: String)
     suspend fun deleteCallRecords(callIds: Collection<String>)
     suspend fun clearAllCallRecords()
+
+    suspend fun toggleOrSetOwnReaction(
+        messageId: String,
+        conversationId: String,
+        emoji: String
+    ): ReactionMutationResult
+
+    suspend fun saveLocalGroupMessage(groupId: String, message: Message)
+    suspend fun receiveIncomingGroupMessage(
+        message: Message,
+        groupId: String,
+        groupName: String? = null
+    )
 
     suspend fun getSavedContacts(): List<Contact>
     suspend fun createMyStatus(
@@ -111,6 +156,7 @@ interface ChatRepository {
     suspend fun deleteRemoteStatus(statusId: String, ownerId: String)
 
     suspend fun clearDeviceData()
+    suspend fun clearAccountData()
     suspend fun seedSampleData()
 }
 
@@ -120,31 +166,51 @@ class LocalChatRepository(
 
     override fun getConversationsFlow(): Flow<List<Conversation>> = flow {
         emit(database.getAllConversations())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getAllConversations())
         }
-    }
+    }.distinctUntilChanged()
 
     override fun getMessagesFlow(conversationId: String): Flow<List<Message>> = flow {
         emit(database.getMessagesForConversation(conversationId))
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getMessagesForConversation(conversationId))
         }
-    }
+    }.distinctUntilChanged()
+
+    fun getRecentMessagesFlow(conversationId: String, limit: Int): Flow<List<Message>> = flow {
+        emit(database.getRecentMessagesForConversation(conversationId, limit))
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getRecentMessagesForConversation(conversationId, limit))
+        }
+    }.distinctUntilChanged()
+
+    suspend fun getMessageCount(conversationId: String): Int =
+        database.getMessageCount(conversationId)
+
+    suspend fun getMessageById(messageId: String): Message? =
+        database.getMessageById(messageId)
+
+    override fun getReactionsFlow(conversationId: String): Flow<Map<String, List<MessageReaction>>> = flow {
+        emit(database.getReactionsForConversation(conversationId))
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getReactionsForConversation(conversationId))
+        }
+    }.distinctUntilChanged()
 
     override fun getCallRecordsFlow(): Flow<List<CallRecord>> = flow {
         emit(database.getAllCallRecords())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getAllCallRecords())
         }
-    }
+    }.distinctUntilChanged()
 
     override fun getContactsFlow(): Flow<List<Contact>> = flow {
         emit(database.getAllContacts())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getAllContacts())
         }
-    }
+    }.distinctUntilChanged()
 
     override fun getStatusesFlow(): Flow<List<StatusItem>> = flow {
         suspend fun loadSavedOnlyStatuses(): List<StatusItem> {
@@ -169,38 +235,38 @@ class LocalChatRepository(
         }
 
         emit(loadSavedOnlyStatuses())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(loadSavedOnlyStatuses())
         }
-    }
+    }.distinctUntilChanged()
 
     override fun getStorageStatsFlow(): Flow<StorageStats> = flow {
         emit(database.getStorageStats())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getStorageStats())
         }
-    }
+    }.distinctUntilChanged()
 
     fun getVaultFilesFlow(): Flow<List<VaultFileItem>> = flow {
         emit(database.getAllVaultFiles())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getAllVaultFiles())
         }
-    }
+    }.distinctUntilChanged()
 
     fun getAllMediaMessagesFlow(): Flow<List<Message>> = flow {
         emit(database.getAllMediaMessages())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getAllMediaMessages())
         }
-    }
+    }.distinctUntilChanged()
 
     fun getBlockedContactsFlow(): Flow<List<Contact>> = flow {
         emit(database.getBlockedContacts())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getBlockedContacts())
         }
-    }
+    }.distinctUntilChanged()
 
     suspend fun saveVaultFile(item: VaultFileItem) = database.saveVaultFile(item)
 
@@ -231,14 +297,20 @@ class LocalChatRepository(
         avatarSeed: String,
         discoverability: DiscoverabilitySettings
     ): User {
+        val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = phoneOrHandle,
+            email = email,
+            phoneNumber = phoneNumber,
+            internalUid = uid
+        )
         val user = User(
             id = uid,
-            name = name.ifBlank { "ZeroTrace User" },
-            phoneOrHandle = phoneOrHandle.ifBlank { email.ifBlank { phoneNumber.ifBlank { uid } } },
+            name = PublicIdentityUtils.resolvePublicDisplayName(name, internalUid = uid),
+            phoneOrHandle = safeHandle,
             email = email.takeIf { it.isNotBlank() },
             phoneNumber = phoneNumber.takeIf { it.isNotBlank() },
             statusMessage = statusMessage.ifBlank { "🔒 Storing chats strictly on this device" },
-            avatarSeed = avatarSeed.ifBlank { uid },
+            avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(uid, avatarSeed),
             isOnline = true,
             discoverability = discoverability
         )
@@ -258,16 +330,21 @@ class LocalChatRepository(
 
     private fun mergeContactPreservingDetails(existing: Contact?, incoming: Contact): Contact {
         if (existing == null) return incoming
-        val incomingHandle = incoming.phoneOrHandle.trim()
-        val existingHandle = existing.phoneOrHandle.trim()
+        val incomingHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = incoming.phoneOrHandle,
+            email = incoming.email,
+            phoneNumber = incoming.phoneNumber,
+            internalUid = incoming.id
+        )
+        val existingHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = existing.phoneOrHandle,
+            email = existing.email,
+            phoneNumber = existing.phoneNumber,
+            internalUid = existing.id
+        )
         val resolvedHandle = when {
-            existingHandle.isBlank() || existingHandle == existing.id || existingHandle.startsWith("ZeroTrace ID") ->
-                incomingHandle.ifBlank { existingHandle }
-            incomingHandle.isNotBlank() &&
-                incomingHandle != incoming.id &&
-                !incomingHandle.startsWith("ZeroTrace ID") &&
-                incomingHandle != "Connected via Invite" ->
-                incomingHandle
+            existingHandle.isBlank() -> incomingHandle
+            incomingHandle.isNotBlank() && incomingHandle != "Connected via Invite" -> incomingHandle
             else -> existingHandle
         }
 
@@ -279,6 +356,7 @@ class LocalChatRepository(
                 s == "Matched via contacts" ||
                 s == "Discoverable user" ||
                 s == "Save ID to chat & call" ||
+                s == "Save contact to chat & call" ||
                 s == "ZeroTrace User • Device-Only" ||
                 s == "Available"
         }
@@ -289,19 +367,29 @@ class LocalChatRepository(
         }
 
         return existing.copy(
-            name = incoming.name.trim().takeIf {
-                it.isNotBlank() && it != "ZeroTrace User" && it != incoming.id
-            } ?: existing.name.ifBlank { incoming.name.ifBlank { "ZeroTrace User" } },
+            name = PublicIdentityUtils.resolvePublicDisplayName(
+                incoming.name,
+                fallback = PublicIdentityUtils.resolvePublicDisplayName(existing.name, internalUid = existing.id),
+                internalUid = incoming.id
+            ),
             phoneOrHandle = resolvedHandle,
             email = existing.email.ifBlank { incoming.email },
             phoneNumber = existing.phoneNumber.ifBlank { incoming.phoneNumber },
             statusMessage = resolvedStatus,
-            avatarSeed = incoming.avatarSeed.ifBlank { existing.avatarSeed }.ifBlank { existing.id },
+            avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(
+                existing.id,
+                incoming.avatarSeed.ifBlank { existing.avatarSeed }
+            ),
             lastSeen = maxOf(existing.lastSeen, incoming.lastSeen),
             isOnline = existing.isOnline || incoming.isOnline,
             isSaved = existing.isSaved || incoming.isSaved,
-            isBlocked = existing.isBlocked || incoming.isBlocked
+            isBlocked = existing.isBlocked || incoming.isBlocked,
+            isFavorite = existing.isFavorite || incoming.isFavorite
         )
+    }
+
+    suspend fun setContactFavorite(contactId: String, favorite: Boolean) {
+        database.setContactFavorite(contactId, favorite)
     }
 
     override suspend fun saveContact(contact: Contact) {
@@ -376,7 +464,13 @@ class LocalChatRepository(
         mediaLocalPath: String?,
         mediaFileName: String?,
         mediaMimeType: String?,
-        mediaSizeBytes: Long?
+        mediaSizeBytes: Long?,
+        replyToMessageId: String?,
+        replySenderName: String?,
+        replyPreview: String?,
+        replyType: MessageType?,
+        isForwarded: Boolean,
+        forwardedFromName: String?
     ): Message {
         val currentUser = database.getCurrentUser()
         val message = Message(
@@ -393,10 +487,127 @@ class LocalChatRepository(
             mediaFileName = mediaFileName,
             mediaMimeType = mediaMimeType,
             mediaSizeBytes = mediaSizeBytes,
-            isDeviceOnly = true
+            isDeviceOnly = true,
+            replyToMessageId = replyToMessageId,
+            replySenderName = replySenderName,
+            replyPreview = replyPreview,
+            replyType = replyType,
+            isForwarded = isForwarded,
+            forwardedFromName = forwardedFromName
         )
         database.saveMessage(message)
         return message
+    }
+
+    typealias ReactionMutationResult = com.connect.chat.data.local.ReactionMutationResult
+
+    suspend fun editOwnMessage(messageId: String, newContent: String): Message? {
+        val trimmed = newContent.trim()
+        if (trimmed.isBlank()) return null
+        val currentUser = database.getCurrentUser()
+        return database.editMessageContent(
+            messageId = messageId,
+            expectedSenderId = currentUser.id,
+            newContent = trimmed,
+            editedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun applyRemoteMessageEdit(
+        messageId: String,
+        senderId: String,
+        newContent: String,
+        editedAt: Long
+    ): Boolean {
+        val clean = newContent.trim()
+        if (clean.isBlank()) return false
+        return database.editMessageContent(
+            messageId = messageId,
+            expectedSenderId = senderId,
+            newContent = clean,
+            editedAt = editedAt
+        ) != null
+    }
+
+    suspend fun setMessagePinned(
+        messageId: String,
+        conversationId: String,
+        pinned: Boolean
+    ): Boolean {
+        return database.setMessagePinned(
+            messageId = messageId,
+            conversationId = conversationId,
+            pinned = pinned,
+            pinnedAt = if (pinned) System.currentTimeMillis() else null
+        )
+    }
+
+    override suspend fun toggleOrSetOwnReaction(
+        messageId: String,
+        conversationId: String,
+        emoji: String
+    ): ReactionMutationResult {
+        val currentUser = database.getCurrentUser()
+        val targetMsg = database.getMessageById(messageId)
+        val resolvedConvId = targetMsg?.conversationId ?: conversationId
+        val previous = database.getReaction(messageId, currentUser.id)
+        return if (previous != null && previous.emoji == emoji) {
+            database.removeReaction(messageId, currentUser.id)
+            ReactionMutationResult(applied = null, previous = previous, wasRemoved = true)
+        } else {
+            val next = MessageReaction(
+                messageId = messageId,
+                conversationId = resolvedConvId,
+                reactorId = currentUser.id,
+                reactorName = currentUser.name,
+                emoji = emoji,
+                timestamp = System.currentTimeMillis()
+            )
+            database.upsertReaction(next)
+            ReactionMutationResult(applied = next, previous = previous, wasRemoved = false)
+        }
+    }
+
+    suspend fun rollbackReactionMutation(
+        messageId: String,
+        reactorId: String,
+        previous: MessageReaction?
+    ) {
+        if (previous != null) {
+            database.upsertReaction(previous)
+        } else {
+            database.removeReaction(messageId, reactorId)
+        }
+    }
+
+    suspend fun applyRemoteReaction(
+        messageId: String,
+        fallbackConversationId: String,
+        reactorId: String,
+        reactorName: String,
+        emoji: String?,
+        timestamp: Long
+    ) {
+        val targetMsg = database.getMessageById(messageId)
+        val resolvedConvId = targetMsg?.conversationId ?: fallbackConversationId
+        if (emoji.isNullOrBlank()) {
+            database.removeReaction(messageId, reactorId)
+        } else {
+            val existing = database.getReaction(messageId, reactorId)
+            if (existing != null && timestamp < existing.timestamp) {
+                return // Ignore out-of-order older reaction update
+            }
+            database.upsertReaction(
+                MessageReaction(
+                    messageId = messageId,
+                    conversationId = resolvedConvId,
+                    reactorId = reactorId,
+                    reactorName = reactorName.ifBlank { "ZeroTrace User" },
+                    emoji = emoji,
+                    timestamp = timestamp
+                )
+            )
+        }
     }
 
     override suspend fun receiveIncomingMessage(message: Message, senderName: String?, senderHandle: String?) {
@@ -409,35 +620,52 @@ class LocalChatRepository(
             )
             return
         }
-        val cleanHandle = senderHandle?.takeIf { it.isNotBlank() }
+        val cleanHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = senderHandle,
+            internalUid = senderId
+        ).takeIf { it.isNotBlank() }
         val parsedEmail = cleanHandle?.takeIf { it.contains("@") }?.lowercase() ?: ""
-        val parsedPhone = cleanHandle?.takeIf { !it.contains("@") } ?: ""
+        val parsedPhone = cleanHandle?.takeIf { !it.contains("@") && !it.startsWith("@") } ?: ""
+        val safeName = PublicIdentityUtils.resolvePublicDisplayName(
+            senderName,
+            fallback = cleanHandle ?: PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME,
+            internalUid = senderId
+        )
 
         if (existingContact == null) {
             database.saveContact(
                 Contact(
                     id = senderId,
-                    name = senderName?.takeIf { it.isNotBlank() } ?: cleanHandle ?: "ZeroTrace User",
-                    phoneOrHandle = cleanHandle ?: senderId,
+                    name = safeName,
+                    phoneOrHandle = cleanHandle.orEmpty(),
                     email = parsedEmail,
                     phoneNumber = parsedPhone,
-                    statusMessage = "Save ID to chat & call",
-                    avatarSeed = senderId,
+                    statusMessage = "Save contact to chat & call",
+                    avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(senderId),
                     lastSeen = System.currentTimeMillis(),
                     isOnline = true,
                     isSaved = false
                 )
             )
         } else {
-            val updatedName = if (!senderName.isNullOrBlank() && (existingContact.name == "ZeroTrace User" || existingContact.name == "Connect User" || existingContact.name == existingContact.id)) {
-                senderName
+            val updatedName = if (!senderName.isNullOrBlank() &&
+                !PublicIdentityUtils.isInternalUidLike(senderName, senderId) &&
+                (existingContact.name == "ZeroTrace User" || existingContact.name == "Connect User" || PublicIdentityUtils.isInternalUidLike(existingContact.name, existingContact.id))
+            ) {
+                senderName.trim()
             } else {
-                existingContact.name
+                PublicIdentityUtils.resolvePublicDisplayName(existingContact.name, internalUid = existingContact.id)
             }
-            val updatedHandle = if (cleanHandle != null && (existingContact.phoneOrHandle == existingContact.id || existingContact.phoneOrHandle.isBlank())) {
+            val existingSafeHandle = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = existingContact.phoneOrHandle,
+                email = existingContact.email,
+                phoneNumber = existingContact.phoneNumber,
+                internalUid = existingContact.id
+            )
+            val updatedHandle = if (cleanHandle != null && existingSafeHandle.isBlank()) {
                 cleanHandle
             } else {
-                existingContact.phoneOrHandle
+                existingSafeHandle
             }
             database.saveContact(
                 existingContact.copy(
@@ -445,6 +673,7 @@ class LocalChatRepository(
                     phoneOrHandle = updatedHandle,
                     email = existingContact.email.ifBlank { parsedEmail },
                     phoneNumber = existingContact.phoneNumber.ifBlank { parsedPhone },
+                    avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(existingContact.id, existingContact.avatarSeed),
                     isOnline = true,
                     lastSeen = System.currentTimeMillis()
                 )
@@ -491,29 +720,48 @@ class LocalChatRepository(
         markSaved: Boolean
     ) {
         val existing = database.getContact(callerId)
-        val cleanHandle = callerHandle.takeIf { it.isNotBlank() }
+        val cleanHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = callerHandle,
+            internalUid = callerId
+        ).takeIf { it.isNotBlank() }
         val parsedEmail = cleanHandle?.takeIf { it.contains("@") }?.lowercase() ?: ""
-        val parsedPhone = cleanHandle?.takeIf { !it.contains("@") } ?: ""
+        val parsedPhone = cleanHandle?.takeIf { !it.contains("@") && !it.startsWith("@") } ?: ""
+        val safeCallerName = PublicIdentityUtils.resolvePublicDisplayName(
+            callerName,
+            fallback = cleanHandle ?: PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME,
+            internalUid = callerId
+        )
 
         val saved = if (existing == null) {
             Contact(
                 id = callerId,
-                name = callerName.ifBlank { cleanHandle ?: "ZeroTrace User" },
-                phoneOrHandle = cleanHandle ?: callerId,
+                name = safeCallerName,
+                phoneOrHandle = cleanHandle.orEmpty(),
                 email = parsedEmail,
                 phoneNumber = parsedPhone,
                 statusMessage = "ZeroTrace User • Device-Only",
-                avatarSeed = callerId,
+                avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(callerId),
                 lastSeen = System.currentTimeMillis(),
                 isOnline = true,
                 isSaved = markSaved
             )
         } else {
+            val existingSafeHandle = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = existing.phoneOrHandle,
+                email = existing.email,
+                phoneNumber = existing.phoneNumber,
+                internalUid = existing.id
+            )
             existing.copy(
-                name = callerName.ifBlank { existing.name },
-                phoneOrHandle = cleanHandle ?: existing.phoneOrHandle,
+                name = PublicIdentityUtils.resolvePublicDisplayName(
+                    callerName,
+                    fallback = PublicIdentityUtils.resolvePublicDisplayName(existing.name, internalUid = existing.id),
+                    internalUid = callerId
+                ),
+                phoneOrHandle = cleanHandle ?: existingSafeHandle,
                 email = existing.email.ifBlank { parsedEmail },
                 phoneNumber = existing.phoneNumber.ifBlank { parsedPhone },
+                avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(existing.id, existing.avatarSeed),
                 isOnline = true,
                 lastSeen = System.currentTimeMillis(),
                 isSaved = existing.isSaved || markSaved
@@ -608,7 +856,7 @@ class LocalChatRepository(
         database.saveConversation(
             conversationId = newConvId,
             contactId = contact.id,
-            lastMessage = "Saved ZeroTrace ID • Ready to chat & call",
+            lastMessage = "Saved Contact • Ready to chat & call",
             timestamp = System.currentTimeMillis(),
             unreadCount = 0,
             isPinned = false,
@@ -634,6 +882,34 @@ class LocalChatRepository(
             direction = direction,
             timestamp = System.currentTimeMillis(),
             durationSeconds = durationSeconds
+        )
+        database.saveCallRecord(record)
+    }
+
+    override suspend fun recordGroupCall(
+        callId: String,
+        groupId: String,
+        groupName: String,
+        callType: CallType,
+        direction: CallDirection,
+        durationSeconds: Int,
+        participantCount: Int,
+        callStatus: String
+    ) {
+        val convId = if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
+        val record = CallRecord(
+            id = callId.ifBlank { UUID.randomUUID().toString() },
+            contactId = convId,
+            contactName = groupName.ifBlank { "ZeroTrace Group" },
+            contactAvatarSeed = groupId,
+            callType = callType,
+            direction = direction,
+            timestamp = System.currentTimeMillis(),
+            durationSeconds = durationSeconds.coerceAtLeast(0),
+            isGroup = true,
+            groupId = groupId,
+            participantCount = participantCount.coerceAtLeast(1),
+            callStatus = callStatus
         )
         database.saveCallRecord(record)
     }
@@ -732,6 +1008,10 @@ class LocalChatRepository(
         database.clearAllDeviceData()
     }
 
+    override suspend fun clearAccountData() {
+        database.clearAccountData()
+    }
+
     override suspend fun seedSampleData() {
         database.seedSampleDataIfEmpty()
     }
@@ -740,17 +1020,17 @@ class LocalChatRepository(
 
     fun getInvitationsFlow(inviterUid: String): Flow<List<InvitationRecord>> = flow {
         emit(database.getInvitationsForUser(inviterUid))
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getInvitationsForUser(inviterUid))
         }
-    }
+    }.distinctUntilChanged()
 
     fun getInviteRedemptionsFlow(): Flow<List<InviteRedemptionEvent>> = flow {
         emit(database.getAllInviteRedemptions())
-        database.dbChangeTrigger.collect {
+        database.dbChangeTrigger.conflate().collect {
             emit(database.getAllInviteRedemptions())
         }
-    }
+    }.distinctUntilChanged()
 
     suspend fun upsertInvitation(record: InvitationRecord) {
         database.upsertInvitation(record)
@@ -827,6 +1107,198 @@ class LocalChatRepository(
                 approved = true,
                 contact = merged
             )
+        }
+    }
+
+    // --- Group Messaging & Local Group Cache ---
+
+    fun getGroupsFlow(): Flow<List<GroupInfo>> = flow {
+        emit(database.getAllLocalGroups())
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getAllLocalGroups())
+        }
+    }.distinctUntilChanged()
+
+    fun getGroupConversationsFlow(): Flow<List<Conversation>> = flow {
+        emit(database.getAllConversations().filter { it.isGroup })
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getAllConversations().filter { it.isGroup })
+        }
+    }.distinctUntilChanged()
+
+    fun getUnreadGroupCountFlow(): Flow<Int> = flow {
+        emit(database.getAllConversations().filter { it.isGroup }.sumOf { it.unreadCount })
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getAllConversations().filter { it.isGroup }.sumOf { it.unreadCount })
+        }
+    }.distinctUntilChanged()
+
+    fun getGroupMembersFlow(groupId: String): Flow<List<GroupMember>> = flow {
+        emit(database.getLocalGroupMembers(groupId))
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getLocalGroupMembers(groupId))
+        }
+    }.distinctUntilChanged()
+
+    fun getGroupBotsFlow(groupId: String): Flow<List<GroupBotMember>> = flow {
+        emit(database.getLocalGroupBots(groupId))
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getLocalGroupBots(groupId))
+        }
+    }.distinctUntilChanged()
+
+    fun getGroupPinnedMessagesFlow(groupId: String): Flow<List<GroupPinnedMessage>> = flow {
+        emit(database.getLocalGroupPinnedMessages(groupId))
+        database.dbChangeTrigger.conflate().collect {
+            emit(database.getLocalGroupPinnedMessages(groupId))
+        }
+    }.distinctUntilChanged()
+
+    suspend fun upsertLocalGroups(groups: List<GroupInfo>) {
+        database.upsertLocalGroups(groups)
+    }
+
+    suspend fun upsertLocalGroup(group: GroupInfo) {
+        database.upsertLocalGroup(group)
+    }
+
+    suspend fun upsertLocalGroupDetails(details: GroupDetailsPayload) {
+        database.upsertLocalGroupDetails(details)
+    }
+
+    suspend fun getLocalGroupDetails(groupId: String): GroupDetailsPayload? {
+        val group = database.getLocalGroupInfo(groupId) ?: return null
+        val members = database.getLocalGroupMembers(groupId)
+        val bots = database.getLocalGroupBots(groupId)
+        val pinned = database.getLocalGroupPinnedMessages(groupId)
+        return GroupDetailsPayload(
+            group = group,
+            myRole = group.myRole,
+            notificationPref = group.notificationPref,
+            members = members,
+            bots = bots,
+            pinnedMessages = pinned
+        )
+    }
+
+    suspend fun updateGroupNotificationPref(groupId: String, pref: GroupNotificationPref) {
+        database.updateLocalGroupNotificationPref(groupId, pref)
+    }
+
+    suspend fun saveGroupDraft(groupId: String, draft: String) {
+        database.saveGroupDraft(groupId, draft)
+    }
+
+    suspend fun getGroupDraft(groupId: String): String =
+        database.getGroupDraft(groupId)
+
+    suspend fun deleteLocalGroup(groupId: String) {
+        database.deleteLocalGroup(groupId)
+    }
+
+    suspend fun setAnnouncementAcknowledged(
+        messageId: String,
+        acknowledgedByCount: Int,
+        hasAcknowledged: Boolean = true
+    ) {
+        database.setAnnouncementAcknowledged(messageId, acknowledgedByCount, hasAcknowledged)
+    }
+
+    suspend fun markGroupRead(groupId: String) {
+        val convId = if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
+        markConversationRead(convId)
+    }
+
+    override suspend fun saveLocalGroupMessage(groupId: String, message: Message) {
+        val convId = if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
+        if (database.getLocalGroupInfo(groupId) == null) {
+            database.upsertLocalGroup(
+                GroupInfo(
+                    groupId = groupId,
+                    name = "ZeroTrace Group",
+                    lastMessageText = message.content,
+                    lastMessageAt = message.timestamp
+                )
+            )
+        }
+        database.saveMessage(
+            message.copy(
+                conversationId = convId,
+                groupId = groupId,
+                isDeviceOnly = true
+            )
+        )
+    }
+
+    suspend fun syncGroupMessages(groupId: String, messages: List<Message>) {
+        val convId = if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
+        if (database.getLocalGroupInfo(groupId) == null) {
+            database.upsertLocalGroup(
+                GroupInfo(
+                    groupId = groupId,
+                    name = "ZeroTrace Group",
+                    lastMessageText = messages.lastOrNull()?.content.orEmpty(),
+                    lastMessageAt = messages.lastOrNull()?.timestamp ?: System.currentTimeMillis()
+                )
+            )
+        }
+        for (msg in messages) {
+            val existing = database.getMessageById(msg.id)
+            val merged = if (existing != null) {
+                msg.copy(
+                    conversationId = convId,
+                    groupId = groupId,
+                    mediaLocalPath = existing.mediaLocalPath ?: msg.mediaLocalPath,
+                    hasAcknowledged = existing.hasAcknowledged || msg.hasAcknowledged,
+                    acknowledgedByCount = maxOf(existing.acknowledgedByCount, msg.acknowledgedByCount),
+                    isDeviceOnly = true
+                )
+            } else {
+                msg.copy(
+                    conversationId = convId,
+                    groupId = groupId,
+                    isDeviceOnly = true
+                )
+            }
+            database.saveMessage(merged)
+        }
+    }
+
+    override suspend fun receiveIncomingGroupMessage(
+        message: Message,
+        groupId: String,
+        groupName: String?
+    ) {
+        val currentUser = database.getCurrentUser()
+        val convId = if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
+        val existingGroup = database.getLocalGroupInfo(groupId)
+        if (existingGroup == null) {
+            database.upsertLocalGroup(
+                GroupInfo(
+                    groupId = groupId,
+                    name = groupName?.takeIf { it.isNotBlank() } ?: "ZeroTrace Group",
+                    lastMessageText = message.content,
+                    lastMessageAt = message.timestamp,
+                    createdAt = message.timestamp,
+                    updatedAt = message.timestamp
+                )
+            )
+        }
+
+        val alreadyExists = database.getMessageById(message.id) != null
+        val isFromMe = message.senderId == currentUser.id && message.senderType == "HUMAN"
+
+        database.saveMessage(
+            message.copy(
+                conversationId = convId,
+                groupId = groupId,
+                status = if (isFromMe) MessageStatus.SENT else MessageStatus.DELIVERED,
+                isDeviceOnly = true
+            )
+        )
+
+        if (!alreadyExists && !isFromMe) {
+            database.incrementUnreadCount(convId)
         }
     }
 }

@@ -1,7 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
-const { canViewProfilePhoto } = require("./discoverabilityPolicy");
+const { canViewProfilePhoto, opaqueAvatarSeed } = require("./discoverabilityPolicy");
 
 const INVITE_STATUS = Object.freeze({
   ACTIVE: "ACTIVE",
@@ -120,6 +120,20 @@ function createHttpError(statusCode, message, code = INVITE_ERROR.INVALID_TOKEN,
   return err;
 }
 
+async function assertInvitesEnabled(db) {
+  if (!db || typeof db.ref !== "function") return;
+  const [disabledSnap, invitesEnabledSnap] = await Promise.all([
+    db.ref("system/config/maintenanceMode").once("value"),
+    db.ref("system/config/invitesEnabled").once("value"),
+  ]);
+  if (disabledSnap.val() === true) {
+    throw createHttpError(503, "ZeroTrace is currently disabled by the administrator.", "APP_DISABLED");
+  }
+  if (invitesEnabledSnap.val() === false) {
+    throw createHttpError(503, "Invites and referral codes are currently disabled by the administrator.", "FEATURE_DISABLED");
+  }
+}
+
 async function resolveInviteTokenHash({ db, token, referralCode }) {
   const cleanToken = normalizeToken(token);
   if (cleanToken) {
@@ -160,6 +174,7 @@ async function createInvitation({
   if (!requesterUid) {
     throw createHttpError(401, "Authentication required.", INVITE_ERROR.UNAUTHORIZED);
   }
+  await assertInvitesEnabled(db);
   if (!inviteId || typeof inviteId !== "string" || inviteId.length > 80) {
     throw createHttpError(400, "Valid inviteId is required.", INVITE_ERROR.INVALID_TOKEN);
   }
@@ -211,7 +226,7 @@ async function createInvitation({
 
   const safeName = String(inviterName || "ZeroTrace User").trim().slice(0, 80) || "ZeroTrace User";
   const safeUsername = String(inviterUsername || "").trim().replace(/^@+/, "").slice(0, 64);
-  const safeAvatarSeed = String(inviterAvatarSeed || requesterUid).trim().slice(0, 128) || requesterUid;
+  const safeAvatarSeed = opaqueAvatarSeed(requesterUid, inviterAvatarSeed).slice(0, 128);
 
   const tokenRecord = {
     inviteId,
@@ -294,6 +309,8 @@ async function previewInvitation({
   if (!requesterUid) {
     throw createHttpError(401, "Authentication required.", INVITE_ERROR.UNAUTHORIZED);
   }
+  await assertInvitesEnabled(db);
+  await assertInvitesEnabled(db);
 
   const rl = await consumeRateLimit({
     rateLimitRef: db.ref(`rateLimits/invitePreview/${requesterUid}`),
@@ -360,7 +377,7 @@ async function previewInvitation({
     inviterUid,
     inviterName: record.inviterName || "ZeroTrace User",
     inviterUsername: record.inviterUsername || "",
-    inviterAvatarSeed: record.inviterAvatarSeed || inviterUid,
+    inviterAvatarSeed: opaqueAvatarSeed(inviterUid, record.inviterAvatarSeed),
     inviterAvatarPhotoBase64: visibleAvatar,
     status: effectiveStatus,
     expiresAt: record.expiresAt || 0,
@@ -383,6 +400,8 @@ async function acceptInvitation({
   if (!requesterUid) {
     throw createHttpError(401, "Authentication required.", INVITE_ERROR.UNAUTHORIZED);
   }
+  await assertInvitesEnabled(db);
+  await assertInvitesEnabled(db);
 
   const rl = await consumeRateLimit({
     rateLimitRef: db.ref(`rateLimits/inviteAccept/${requesterUid}`),
@@ -522,7 +541,7 @@ async function acceptInvitation({
       uid: inviterUid,
       displayName: updatedRecord.inviterName || "ZeroTrace User",
       username: updatedRecord.inviterUsername || "",
-      avatarSeed: updatedRecord.inviterAvatarSeed || inviterUid,
+      avatarSeed: opaqueAvatarSeed(inviterUid, updatedRecord.inviterAvatarSeed),
       avatarPhotoBase64: visibleAvatar,
     },
     usedCount: updatedRecord.usedCount,
@@ -541,6 +560,7 @@ async function revokeInvitation({
   if (!requesterUid) {
     throw createHttpError(401, "Authentication required.", INVITE_ERROR.UNAUTHORIZED);
   }
+  await assertInvitesEnabled(db);
   if (!inviteId || typeof inviteId !== "string") {
     throw createHttpError(400, "inviteId is required.", INVITE_ERROR.INVALID_TOKEN);
   }

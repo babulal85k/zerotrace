@@ -34,14 +34,11 @@ import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +61,7 @@ import com.connect.chat.monetization.model.BillingCycle
 import com.connect.chat.monetization.model.PlayOfferUiOption
 import com.connect.chat.monetization.model.SubscriptionTier
 import com.connect.chat.monetization.model.VerifiedEntitlements
+import com.connect.chat.ui.components.ZeroTraceModalBottomSheet
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
@@ -136,8 +134,13 @@ fun ProSubscriptionGateScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(6.dp))
+                    val greetingTarget = if (userEmailOrHandle.isNotBlank()) {
+                        "$userDisplayName ($userEmailOrHandle)"
+                    } else {
+                        userDisplayName
+                    }
                     Text(
-                        text = "Hi $userDisplayName ($userEmailOrHandle), choose a Plus, Pro, or Business subscription via Google Play to continue.",
+                        text = "Hi $greetingTarget, choose a Plus, Pro, or Business subscription via Google Play to continue.",
                         color = tokens.secondaryText,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
@@ -190,7 +193,6 @@ fun ProSubscriptionGateScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProUpgradeSheet(
     featureName: String,
@@ -202,7 +204,6 @@ fun ProUpgradeSheet(
     val activity = remember(context) { context.findActivity() }
     val app = ConnectApp.instance
     val tokens = LocalZeroTraceTokens.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val entitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
     val systemConfig by app.firebaseRelay.systemConfig.collectAsStateWithLifecycle()
@@ -216,11 +217,10 @@ fun ProUpgradeSheet(
         }
     }
 
-    ModalBottomSheet(
+    ZeroTraceModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
-    ) {
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()

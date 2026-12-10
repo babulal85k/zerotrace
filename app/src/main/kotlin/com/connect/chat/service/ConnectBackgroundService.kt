@@ -51,6 +51,12 @@ class ConnectBackgroundService : Service() {
         }
 
         val app = ConnectApp.instance
+        if (app.firebaseRelay.isBlockedBySystemDisable()) {
+            app.notificationManager.dismissIncomingCallAlert()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         app.firebaseRelay.initialize()
 
         // Ensure foreground promotion matches current state
@@ -78,7 +84,8 @@ class ConnectBackgroundService : Service() {
         val callType: CallType?,
         val isMuted: Boolean?,
         val contactName: String?,
-        val incomingCallId: String?
+        val incomingCallId: String?,
+        val isSystemBlocked: Boolean
     )
 
     private fun observeCallAndRelayState() {
@@ -87,10 +94,11 @@ class ConnectBackgroundService : Service() {
         stateObserverJob = serviceScope.launch {
             combine(
                 app.callManager.currentCall,
-                app.firebaseRelay.incomingCall
-            ) { activeCall, incomingCall ->
-                activeCall to incomingCall
-            }.distinctUntilChangedBy { (activeCall, incomingCall) ->
+                app.firebaseRelay.incomingCall,
+                app.firebaseRelay.systemConfig
+            ) { activeCall, incomingCall, _ ->
+                Triple(activeCall, incomingCall, app.firebaseRelay.isBlockedBySystemDisable())
+            }.distinctUntilChangedBy { (activeCall, incomingCall, isSystemBlocked) ->
                 val effectiveCall = activeCall?.takeIf { it.callState != CallState.ENDED }
                 ForegroundRenderKey(
                     callId = effectiveCall?.callId,
@@ -98,9 +106,19 @@ class ConnectBackgroundService : Service() {
                     callType = effectiveCall?.callType,
                     isMuted = effectiveCall?.isMuted,
                     contactName = effectiveCall?.contactName,
-                    incomingCallId = incomingCall?.callId
+                    incomingCallId = incomingCall?.callId,
+                    isSystemBlocked = isSystemBlocked
                 )
-            }.collect { (activeCall, incomingCall) ->
+            }.collect { (activeCall, incomingCall, isSystemBlocked) ->
+                if (isSystemBlocked) {
+                    app.notificationManager.dismissIncomingCallAlert()
+                    if (activeCall != null && activeCall.callState != CallState.ENDED) {
+                        app.callManager.endCall()
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return@collect
+                }
                 when {
                     activeCall != null && activeCall.callState != CallState.ENDED -> {
                         app.notificationManager.dismissIncomingCallAlert()

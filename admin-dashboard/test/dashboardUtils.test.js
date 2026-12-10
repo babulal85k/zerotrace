@@ -2,6 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildCsv,
+  buildEnableAllFeaturesPayload,
+  buildFeatureTogglePayload,
+  buildGlobalDisableConfigPayload,
+  DEFAULT_APP_DISABLED_MESSAGE,
+  DEFAULT_MAINTENANCE_MESSAGE,
+  extractFeatureFlags,
+  FEATURE_DEFINITIONS,
+  FEATURE_FLAG_KEYS,
   filterPlatformUsers,
   filterRowsByQuery,
   formatCurrencyInr,
@@ -52,6 +60,66 @@ test("validateSystemConfigInput enforces maintenance message and valid announcem
   assert.ok(validateSystemConfigInput({ maintenanceMode: true, maintenanceMessage: "", announcementLevel: "INFO" }));
   assert.ok(validateSystemConfigInput({ maintenanceMode: false, maintenanceMessage: "ok", announcementLevel: "BOGUS" }));
   assert.equal(validateSystemConfigInput({ maintenanceMode: true, maintenanceMessage: "Upgrading", announcementLevel: "CRITICAL" }), null);
+});
+
+test("buildGlobalDisableConfigPayload toggles maintenanceMode cleanly while preserving settings and feature flags", () => {
+  const initial = {
+    maintenanceMode: false,
+    maintenanceMessage: DEFAULT_MAINTENANCE_MESSAGE,
+    announcementText: "Notice",
+    announcementLevel: "WARNING",
+    requireProForApp: true,
+    subscriptionsMenuEnabled: false,
+    vaultEnabled: false,
+    smartRepliesEnabled: false
+  };
+  const disabled = buildGlobalDisableConfigPayload(initial, true);
+  assert.equal(disabled.maintenanceMode, true);
+  assert.equal(disabled.maintenanceMessage, DEFAULT_APP_DISABLED_MESSAGE);
+  assert.equal(disabled.announcementText, "Notice");
+  assert.equal(disabled.announcementLevel, "WARNING");
+  assert.equal(disabled.requireProForApp, true);
+  assert.equal(disabled.subscriptionsMenuEnabled, false);
+  assert.equal(disabled.vaultEnabled, false);
+  assert.equal(disabled.smartRepliesEnabled, false);
+  assert.equal(disabled.messagingEnabled, true);
+
+  const reenabled = buildGlobalDisableConfigPayload(disabled, false);
+  assert.equal(reenabled.maintenanceMode, false);
+  assert.equal(reenabled.maintenanceMessage, DEFAULT_MAINTENANCE_MESSAGE);
+  assert.equal(reenabled.requireProForApp, true);
+  assert.equal(reenabled.subscriptionsMenuEnabled, false);
+  assert.equal(reenabled.vaultEnabled, false);
+  assert.equal(reenabled.smartRepliesEnabled, false);
+});
+
+test("feature flags default to true and toggle / enable-all helpers preserve unrelated config", () => {
+  assert.equal(FEATURE_DEFINITIONS.length, 17);
+  assert.equal(FEATURE_FLAG_KEYS.length, 17);
+
+  const extracted = extractFeatureFlags({ vaultEnabled: false });
+  assert.equal(extracted.vaultEnabled, false);
+  assert.equal(extracted.messagingEnabled, true);
+  assert.equal(extracted.callsEnabled, true);
+
+  const base = {
+    maintenanceMode: false,
+    maintenanceMessage: DEFAULT_MAINTENANCE_MESSAGE,
+    announcementText: "Stay safe",
+    announcementLevel: "INFO",
+    requireProForApp: false,
+    vaultEnabled: false
+  };
+  const afterToggle = buildFeatureTogglePayload(base, "smartRepliesEnabled", false);
+  assert.equal(afterToggle.smartRepliesEnabled, false);
+  assert.equal(afterToggle.vaultEnabled, false);
+  assert.equal(afterToggle.announcementText, "Stay safe");
+
+  const afterEnableAll = buildEnableAllFeaturesPayload(afterToggle);
+  for (const key of FEATURE_FLAG_KEYS) {
+    assert.equal(afterEnableAll[key], true);
+  }
+  assert.equal(afterEnableAll.announcementText, "Stay safe");
 });
 
 test("formatCurrencyInr formats INR numbers cleanly", () => {

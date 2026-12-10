@@ -3,6 +3,8 @@ package com.connect.chat.monetization
 import com.connect.chat.monetization.model.AdConfiguration
 import com.connect.chat.monetization.model.AdConsentPreferences
 import com.connect.chat.monetization.model.AdSurface
+import com.connect.chat.monetization.model.BusinessMember
+import com.connect.chat.monetization.model.BusinessRole
 import com.connect.chat.monetization.model.MonetizationFeature
 import com.connect.chat.monetization.model.SubscriptionLifecycleStatus
 import com.connect.chat.monetization.model.SubscriptionTier
@@ -160,5 +162,16 @@ class MonetizationCoreTest {
         assertEquals("zerotrace_plus", SubscriptionTier.PLUS.productId)
         assertEquals("zerotrace_pro", SubscriptionTier.PRO.productId)
         assertEquals("zerotrace_business", SubscriptionTier.BUSINESS.productId)
+
+        val member = BusinessMember(
+            uid = "uid_member_internal",
+            businessId = "biz_1",
+            role = BusinessRole.AGENT,
+            status = "ACTIVE",
+            displayName = "Sarah Agent",
+            publicHandle = "@sarah.agent"
+        )
+        assertEquals("Sarah Agent", member.displayName)
+        assertEquals("@sarah.agent", member.publicHandle)
     }
 }

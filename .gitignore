@@ -21,5 +21,11 @@ admin-dashboard/dist/
 release/
 firebase-debug.log
 firebase-debug.*.log
+firestore-debug.log
+firestore-debug.*.log
 database-debug.log
 database-debug.*.log
+functions/.env
+functions/.env.*
+!functions/.env.example
+functions/.secret.local

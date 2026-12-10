@@ -98,7 +98,7 @@ fun ZeroTraceBrandMark(
 }
 
 enum class ZeroTraceNavGlyph {
-    CHATS, STATUS, CALLS, VAULT, SETTINGS
+    CHATS, GROUPS, STATUS, CALLS, VAULT, SETTINGS
 }
 
 /**
@@ -155,6 +155,52 @@ fun ZeroTraceCustomNavIcon(
                     end = Offset(w * 0.56f, h * 0.56f),
                     strokeWidth = strokeWidth * 0.9f,
                     cap = StrokeCap.Round
+                )
+            }
+            ZeroTraceNavGlyph.GROUPS -> {
+                // Distinct geometric dual-member group silhouette icon
+                val leftHead = Offset(w * 0.37f, h * 0.33f)
+                val rightHead = Offset(w * 0.67f, h * 0.37f)
+                if (selected) {
+                    drawCircle(color = tint.copy(alpha = 0.22f), radius = w * 0.145f, center = leftHead)
+                    drawCircle(color = tint.copy(alpha = 0.16f), radius = w * 0.115f, center = rightHead)
+                }
+                drawCircle(
+                    color = tint,
+                    radius = w * 0.145f,
+                    center = leftHead,
+                    style = Stroke(width = strokeWidth)
+                )
+                drawCircle(
+                    color = tint.copy(alpha = 0.85f),
+                    radius = w * 0.115f,
+                    center = rightHead,
+                    style = Stroke(width = strokeWidth * 0.9f)
+                )
+                val frontBody = Path().apply {
+                    moveTo(w * 0.13f, h * 0.80f)
+                    cubicTo(w * 0.13f, h * 0.57f, w * 0.61f, h * 0.57f, w * 0.61f, h * 0.80f)
+                }
+                val backBody = Path().apply {
+                    moveTo(w * 0.56f, h * 0.60f)
+                    cubicTo(w * 0.72f, h * 0.57f, w * 0.88f, h * 0.65f, w * 0.88f, h * 0.80f)
+                }
+                if (selected) {
+                    val fillFront = Path().apply {
+                        addPath(frontBody)
+                        close()
+                    }
+                    drawPath(fillFront, color = tint.copy(alpha = 0.20f))
+                }
+                drawPath(
+                    frontBody,
+                    color = tint,
+                    style = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    backBody,
+                    color = tint.copy(alpha = 0.85f),
+                    style = Stroke(width = strokeWidth * 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
             ZeroTraceNavGlyph.STATUS -> {

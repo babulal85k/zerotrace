@@ -27,12 +27,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ToggleOn
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -45,6 +48,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +63,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,6 +74,8 @@ import androidx.compose.ui.unit.sp
 import com.connect.chat.data.local.models.AbuseReport
 import com.connect.chat.data.local.models.AnnouncementLevel
 import com.connect.chat.data.local.models.SystemConfig
+import com.connect.chat.data.local.models.SystemFeature
+import com.connect.chat.data.local.models.SystemFeatureCategory
 import com.connect.chat.data.local.models.UserMetadataStats
 
 @Composable
@@ -1464,7 +1473,7 @@ internal fun SystemControlsTab(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("App Access & Maintenance Controls", color = AdminTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
-                AdminSwitchRow("Maintenance Mode (Lock Regular Users)", maintenanceMode, AdminRed) { maintenanceMode = it }
+                AdminSwitchRow("Disable App for All (Maintenance / Kill Switch)", maintenanceMode, AdminRed) { maintenanceMode = it }
                 OutlinedTextField(
                     value = maintenanceMessage,
                     onValueChange = { maintenanceMessage = it },
@@ -1630,3 +1639,264 @@ internal fun SystemControlsTab(
         Spacer(modifier = Modifier.height(16.dp))
     }
 }
+
+@Composable
+fun FeatureControlsTab(
+    config: SystemConfig,
+    isBusy: Boolean,
+    onToggleFeature: (SystemFeature, Boolean) -> Unit,
+    onEnableAllFeatures: () -> Unit
+) {
+    var selectedCategory by remember { mutableStateOf<SystemFeatureCategory?>(null) }
+    var filterQuery by remember { mutableStateOf("") }
+
+    val enabledCount = config.enabledFeatureCount()
+    val totalCount = config.totalFeatureCount()
+    val disabledCount = (totalCount - enabledCount).coerceAtLeast(0)
+
+    val categoriesToShow = remember(selectedCategory) {
+        if (selectedCategory != null) listOf(selectedCategory!!) else SystemFeatureCategory.entries
+    }
+
+    val normalizedQuery = filterQuery.trim().lowercase()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Summary Banner Card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = AdminCardBg,
+            border = BorderStroke(
+                1.dp,
+                if (disabledCount == 0) AdminEmerald.copy(alpha = 0.5f) else AdminAmber.copy(alpha = 0.5f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.ToggleOn,
+                            contentDescription = null,
+                            tint = if (disabledCount == 0) AdminEmerald else AdminAmber,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Real-Time Feature Controls",
+                            color = AdminTextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = (if (disabledCount == 0) AdminEmerald else AdminAmber).copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "$enabledCount / $totalCount ON",
+                            color = if (disabledCount == 0) AdminEmerald else AdminAmber,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "Enable or disable any ZeroTrace feature at any time. Toggles apply immediately across Firebase security rules, Cloud Functions, and active client apps.",
+                    color = AdminTextSecondary,
+                    fontSize = 12.sp
+                )
+                if (disabledCount > 0) {
+                    Button(
+                        enabled = !isBusy,
+                        onClick = onEnableAllFeatures,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AdminEmerald,
+                            contentColor = AdminBgTop
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Enable All Features ($disabledCount off)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick Search Input
+        OutlinedTextField(
+            value = filterQuery,
+            onValueChange = { filterQuery = it },
+            placeholder = {
+                Text("Filter features (messaging, calls, vault, AI...)", color = AdminTextSecondary, fontSize = 12.5.sp)
+            },
+            leadingIcon = {
+                Icon(Icons.Default.Search, contentDescription = null, tint = AdminCyan, modifier = Modifier.size(18.dp))
+            },
+            trailingIcon = {
+                if (filterQuery.isNotEmpty()) {
+                    IconButton(onClick = { filterQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear filter", tint = AdminTextSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = adminTextFieldColors(),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // Category Filter Chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AdminFilterChipItem(
+                label = "All ($totalCount)",
+                selected = selectedCategory == null,
+                accent = AdminCyan,
+                onClick = { selectedCategory = null }
+            )
+            SystemFeatureCategory.entries.forEach { cat ->
+                val catFeatures = SystemFeature.entries.filter { it.category == cat }
+                val catOn = catFeatures.count { config.isFeatureToggleOn(it) }
+                AdminFilterChipItem(
+                    label = "${cat.label} ($catOn/${catFeatures.size})",
+                    selected = selectedCategory == cat,
+                    accent = AdminGold,
+                    onClick = { selectedCategory = cat }
+                )
+            }
+        }
+
+        // Categorized Feature Cards
+        categoriesToShow.forEach { category ->
+            val featuresInCategory = SystemFeature.entries.filter { feature ->
+                feature.category == category && (
+                    normalizedQuery.isBlank() ||
+                        feature.title.lowercase().contains(normalizedQuery) ||
+                        feature.description.lowercase().contains(normalizedQuery) ||
+                        feature.key.lowercase().contains(normalizedQuery)
+                    )
+            }
+            if (featuresInCategory.isNotEmpty()) {
+                val catEnabled = featuresInCategory.count { config.isFeatureToggleOn(it) }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AdminCardBg,
+                    border = BorderStroke(1.dp, AdminBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = category.label,
+                                color = AdminGold,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$catEnabled / ${featuresInCategory.size} active",
+                                color = AdminTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        featuresInCategory.forEachIndexed { idx, feature ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = AdminBorder.copy(alpha = 0.7f))
+                            }
+                            val isOn = config.isFeatureToggleOn(feature)
+                            val pausedByCalls = feature == SystemFeature.VIDEO_CALLS && !config.callsEnabled
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = feature.title,
+                                            color = AdminTextPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = (if (isOn && !pausedByCalls) AdminEmerald else AdminRed).copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    pausedByCalls -> "PAUSED"
+                                                    isOn -> "ON"
+                                                    else -> "OFF"
+                                                },
+                                                color = if (isOn && !pausedByCalls) AdminEmerald else AdminRed,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (pausedByCalls) {
+                                            "${feature.description} (paused while Voice & Video Calling is OFF)"
+                                        } else {
+                                            feature.description
+                                        },
+                                        color = AdminTextSecondary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = isOn,
+                                    enabled = !isBusy,
+                                    onCheckedChange = { next -> onToggleFeature(feature, next) },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Toggle ${feature.title}"
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = AdminEmerald,
+                                        uncheckedThumbColor = AdminTextSecondary,
+                                        uncheckedTrackColor = AdminBgTop
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+

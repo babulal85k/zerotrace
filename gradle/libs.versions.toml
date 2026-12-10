@@ -29,6 +29,10 @@ camerax = "1.7.0"
 mlkitBarcode = "17.3.0"
 playServicesAds = "25.5.0"
 ump = "4.0.0"
+sqlcipherAndroid = "4.21.0"
+androidxSqlite = "2.7.1"
+livekitAndroid = "2.32.0"
+livekitCompose = "2.4.2"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
@@ -75,6 +79,10 @@ androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "
 mlkit-barcode-scanning = { module = "com.google.mlkit:barcode-scanning", version.ref = "mlkitBarcode" }
 play-services-ads = { module = "com.google.android.gms:play-services-ads", version.ref = "playServicesAds" }
 user-messaging-platform = { module = "com.google.android.ump:user-messaging-platform", version.ref = "ump" }
+sqlcipher-android = { module = "net.zetetic:sqlcipher-android", version.ref = "sqlcipherAndroid" }
+androidx-sqlite = { module = "androidx.sqlite:sqlite", version.ref = "androidxSqlite" }
+livekit-android = { module = "io.livekit:livekit-android", version.ref = "livekitAndroid" }
+livekit-compose = { module = "io.livekit:livekit-android-compose-components", version.ref = "livekitCompose" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

@@ -27,7 +27,11 @@ import androidx.core.content.ContextCompat
 import com.connect.chat.MainActivity
 import com.connect.chat.R
 import com.connect.chat.data.firebase.IncomingCallEvent
+import com.connect.chat.data.groupcall.GroupCallUiState
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.CallType
+import com.connect.chat.data.local.models.GroupCallSignalEvent
+import com.connect.chat.data.local.models.GroupCallType
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.webrtc.CallSession
@@ -157,9 +161,15 @@ class ConnectNotificationManager(private val context: Context) {
         wakeScreen: Boolean,
         showLockscreenPreview: Boolean
     ) {
-        val displayTitle = senderName.takeIf { it.isNotBlank() }
-            ?: senderHandle?.takeIf { it.isNotBlank() }
-            ?: "ZeroTrace User"
+        val safeSenderHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = senderHandle,
+            internalUid = message.senderId
+        )
+        val displayTitle = PublicIdentityUtils.resolvePublicDisplayName(
+            senderName,
+            fallback = safeSenderHandle.ifBlank { PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME },
+            internalUid = message.senderId
+        )
 
         val formattedContent = formatMessagePreview(message)
 
@@ -355,14 +365,18 @@ class ConnectNotificationManager(private val context: Context) {
     }
 
     fun buildIncomingCallNotification(call: IncomingCallEvent): Notification {
+        val safeCallerHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = call.callerHandle,
+            internalUid = call.callerId
+        )
         val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, call.callId)
             putExtra(EXTRA_CALLER_ID, call.callerId)
-            putExtra(EXTRA_CALLER_NAME, call.callerName)
-            putExtra(EXTRA_CALLER_HANDLE, call.callerHandle)
+            putExtra(EXTRA_CALLER_NAME, PublicIdentityUtils.resolvePublicDisplayName(call.callerName, internalUid = call.callerId))
+            putExtra(EXTRA_CALLER_HANDLE, safeCallerHandle)
             putExtra(EXTRA_CALL_TYPE, call.callType.name)
         }
         val fullScreenPendingIntent = PendingIntent.getActivity(
@@ -379,8 +393,8 @@ class ConnectNotificationManager(private val context: Context) {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, call.callId)
             putExtra(EXTRA_CALLER_ID, call.callerId)
-            putExtra(EXTRA_CALLER_NAME, call.callerName)
-            putExtra(EXTRA_CALLER_HANDLE, call.callerHandle)
+            putExtra(EXTRA_CALLER_NAME, PublicIdentityUtils.resolvePublicDisplayName(call.callerName, internalUid = call.callerId))
+            putExtra(EXTRA_CALLER_HANDLE, safeCallerHandle)
             putExtra(EXTRA_CALL_TYPE, call.callType.name)
         }
         val answerPendingIntent = PendingIntent.getActivity(
@@ -535,6 +549,207 @@ class ConnectNotificationManager(private val context: Context) {
         systemNotificationManager.cancel(INCOMING_CALL_NOTIFICATION_ID)
     }
 
+    fun buildIncomingGroupCallNotification(signal: GroupCallSignalEvent): Notification {
+        val cleanGroupName = signal.groupName.ifBlank { "ZeroTrace Group" }
+        val inviterName = PublicIdentityUtils.resolvePublicDisplayName(
+            signal.inviterName,
+            fallback = "Group Member",
+            internalUid = signal.inviterUid
+        )
+        val isVideo = signal.callType == GroupCallType.VIDEO
+
+        val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_IS_GROUP_CALL, true)
+            putExtra(EXTRA_CALL_ID, signal.callId)
+            putExtra(EXTRA_GROUP_ID, signal.groupId)
+            putExtra(EXTRA_GROUP_NAME, cleanGroupName)
+            putExtra(EXTRA_CALLER_ID, signal.inviterUid)
+            putExtra(EXTRA_CALLER_NAME, inviterName)
+            putExtra(EXTRA_CALL_TYPE, signal.callType.name)
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            context,
+            REQ_INCOMING_GROUP_CALL_FULLSCREEN,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val answerIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_ANSWER_GROUP_CALL
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, signal.callId)
+            putExtra(EXTRA_GROUP_ID, signal.groupId)
+            putExtra(EXTRA_GROUP_NAME, cleanGroupName)
+            putExtra(EXTRA_CALL_TYPE, signal.callType.name)
+        }
+        val answerPendingIntent = PendingIntent.getActivity(
+            context,
+            REQ_ANSWER_GROUP_CALL,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val declineIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DECLINE_GROUP_CALL
+            putExtra(EXTRA_CALL_ID, signal.callId)
+        }
+        val declinePendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQ_DECLINE_GROUP_CALL,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callerPerson = Person.Builder()
+            .setName("$cleanGroupName • $inviterName")
+            .setKey(signal.groupId)
+            .setImportant(true)
+            .build()
+
+        val subtitle = if (isVideo) {
+            "Incoming Group Video Call from $inviterName"
+        } else {
+            "Incoming Group Voice Call from $inviterName"
+        }
+
+        val callStyle = NotificationCompat.CallStyle.forIncomingCall(
+            callerPerson,
+            declinePendingIntent,
+            answerPendingIntent
+        ).setIsVideo(isVideo)
+
+        return NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(cleanGroupName)
+            .setContentText(subtitle)
+            .setStyle(callStyle)
+            .addPerson(callerPerson)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(fullScreenPendingIntent)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .build()
+    }
+
+    fun buildOngoingGroupCallNotification(state: GroupCallUiState): Notification {
+        val call = state.callInfo
+        val cleanGroupName = call?.groupName.orEmpty().ifBlank { "ZeroTrace Group Call" }
+        val isVideo = call?.callType == GroupCallType.VIDEO || state.isLocalCameraEnabled || state.isLocalScreenSharing
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_ACTIVE_GROUP_CALL
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_CALL_ID, call?.callId.orEmpty())
+            putExtra(EXTRA_GROUP_ID, call?.groupId.orEmpty())
+            putExtra(EXTRA_GROUP_NAME, cleanGroupName)
+            putExtra(EXTRA_CALL_TYPE, call?.callType?.name ?: GroupCallType.AUDIO.name)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            REQ_ONGOING_GROUP_CALL,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val leaveIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_LEAVE_GROUP_CALL
+        }
+        val leavePendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQ_LEAVE_GROUP_CALL,
+            leaveIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val toggleMuteIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_TOGGLE_GROUP_MUTE
+        }
+        val toggleMutePendingIntent = PendingIntent.getBroadcast(
+            context,
+            REQ_TOGGLE_GROUP_MUTE,
+            toggleMuteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val groupPerson = Person.Builder()
+            .setName(cleanGroupName)
+            .setKey(call?.groupId ?: "group_call")
+            .setImportant(true)
+            .build()
+
+        val participantCount = maxOf(state.participants.size, call?.activeParticipantCount ?: 1)
+        val statusLabel = when {
+            state.isReconnecting -> "Reconnecting • $participantCount/10 participants"
+            state.isLocalScreenSharing -> "Sharing screen • $participantCount/10"
+            state.isLocalMuted -> "$participantCount/10 in call • Muted"
+            else -> "$participantCount/10 in call • Live"
+        }
+
+        val callStyle = NotificationCompat.CallStyle.forOngoingCall(
+            groupPerson,
+            leavePendingIntent
+        ).setIsVideo(isVideo)
+
+        val callStartTimeMs = System.currentTimeMillis() - (state.durationSeconds * 1000L)
+
+        return NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(cleanGroupName)
+            .setContentText(statusLabel)
+            .setStyle(callStyle)
+            .addPerson(groupPerson)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setSilent(true)
+            .setWhen(callStartTimeMs)
+            .setUsesChronometer(state.isConnected)
+            .addAction(
+                if (state.isLocalMuted) R.drawable.ic_call_mic else R.drawable.ic_call_mic_off,
+                if (state.isLocalMuted) "Unmute" else "Mute",
+                toggleMutePendingIntent
+            )
+            .setContentIntent(contentPendingIntent)
+            .build()
+    }
+
+    fun showIncomingGroupCallAlert(signal: GroupCallSignalEvent) {
+        startCallRingtoneAndVibration("group_${signal.callId}")
+        wakeScreenBriefly(45_000L, keepRingWake = true)
+
+        if (!hasPostNotificationPermission()) return
+        try {
+            NotificationManagerCompat.from(context)
+                .notify(INCOMING_GROUP_CALL_NOTIFICATION_ID, buildIncomingGroupCallNotification(signal))
+        } catch (se: SecurityException) {
+            Log.w(tag, "Unable to post incoming group call notification: ${se.message}")
+        }
+    }
+
+    fun dismissIncomingGroupCallAlert() {
+        synchronized(activeRingLock) {
+            if (activeRingingCallId?.startsWith("group_") == true) {
+                stopCallRingtoneInternal()
+                activeRingingCallId = null
+            }
+        }
+        systemNotificationManager.cancel(INCOMING_GROUP_CALL_NOTIFICATION_ID)
+    }
+
+    fun cancelAllNotifications() {
+        stopCallRingtoneAndVibration()
+        conversationHistory.clear()
+        runCatching { systemNotificationManager.cancelAll() }
+    }
+
     fun startCallRingtoneAndVibration(callId: String) {
         synchronized(activeRingLock) {
             if (activeRingingCallId == callId && ringtonePlayer != null) return
@@ -661,12 +876,101 @@ class ConnectNotificationManager(private val context: Context) {
         }
     }
 
+    fun showIncomingGroupMessageNotification(
+        groupId: String,
+        groupName: String,
+        message: Message,
+        senderName: String,
+        wakeScreen: Boolean,
+        showLockscreenPreview: Boolean
+    ) {
+        val convId = if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
+        val cleanGroupName = groupName.ifBlank { "ZeroTrace Group" }
+        val cleanSender = when {
+            message.senderType == "BOT" -> "${senderName.ifBlank { "Bot" }} [BOT]"
+            else -> senderName.ifBlank { "Member" }
+        }
+        val formattedContent = formatMessagePreview(message)
+
+        val history = conversationHistory.getOrPut(convId) { mutableListOf() }
+        synchronized(history) {
+            history.add(HistoryEntry(cleanSender, formattedContent, message.timestamp))
+            if (history.size > 6) history.removeAt(0)
+        }
+
+        if (wakeScreen) {
+            wakeScreenBriefly(4_500L)
+        }
+        if (!hasPostNotificationPermission()) return
+
+        val notificationId = messageNotificationId(convId)
+        val openGroupIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_GROUP_CHAT
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_GROUP_ID, groupId)
+            putExtra(EXTRA_GROUP_NAME, cleanGroupName)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            openGroupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val selfPerson = Person.Builder().setName("You").build()
+        val messagingStyle = NotificationCompat.MessagingStyle(selfPerson)
+            .setConversationTitle(cleanGroupName)
+            .setGroupConversation(true)
+
+        synchronized(history) {
+            history.forEach { entry ->
+                val person = Person.Builder().setName(entry.senderName).build()
+                messagingStyle.addMessage(entry.text, entry.timestamp, person)
+            }
+        }
+
+        val publicFallback = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("ZeroTrace")
+            .setContentText("New encrypted group message")
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        val defaultSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(cleanGroupName)
+            .setContentText("$cleanSender: $formattedContent")
+            .setStyle(messagingStyle)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(defaultSound)
+            .setAutoCancel(true)
+            .setWhen(message.timestamp)
+            .setShowWhen(true)
+            .setContentIntent(contentPendingIntent)
+            .setVisibility(
+                if (showLockscreenPreview) NotificationCompat.VISIBILITY_PUBLIC
+                else NotificationCompat.VISIBILITY_PRIVATE
+            )
+            .setPublicVersion(publicFallback)
+
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        } catch (se: SecurityException) {
+            Log.w(tag, "Missing POST_NOTIFICATIONS permission: ${se.message}")
+        }
+    }
+
     private fun formatMessagePreview(message: Message): String {
         return when (message.type) {
             MessageType.IMAGE -> "📷 Photo" + message.content.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
             MessageType.VIDEO -> "🎬 Video" + message.content.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
             MessageType.AUDIO -> "🎙️ Voice message" + (message.mediaDurationSeconds?.let { " (${it}s)" } ?: "")
             MessageType.FILE -> "📎 ${message.mediaFileName ?: message.content.ifBlank { "Document" }}"
+            MessageType.ANNOUNCEMENT -> "📢 ${message.content.ifBlank { "Group Announcement" }}"
             else -> message.content.ifBlank { "New message" }
         }
     }
@@ -682,19 +986,30 @@ class ConnectNotificationManager(private val context: Context) {
 
         const val SERVICE_NOTIFICATION_ID = 1001
         const val INCOMING_CALL_NOTIFICATION_ID = 1002
+        const val INCOMING_GROUP_CALL_NOTIFICATION_ID = 1003
+        const val ONGOING_GROUP_CALL_NOTIFICATION_ID = 1004
 
         const val ACTION_OPEN_CHAT = "com.connect.chat.ACTION_OPEN_CHAT"
+        const val ACTION_OPEN_GROUP_CHAT = "com.connect.chat.ACTION_OPEN_GROUP_CHAT"
         const val ACTION_ANSWER_CALL = "com.connect.chat.ACTION_ANSWER_CALL"
         const val ACTION_DECLINE_CALL = "com.connect.chat.ACTION_DECLINE_CALL"
         const val ACTION_HANGUP_CALL = "com.connect.chat.ACTION_HANGUP_CALL"
         const val ACTION_TOGGLE_MUTE_CALL = "com.connect.chat.ACTION_TOGGLE_MUTE_CALL"
         const val ACTION_OPEN_ACTIVE_CALL = "com.connect.chat.ACTION_OPEN_ACTIVE_CALL"
+        const val ACTION_ANSWER_GROUP_CALL = "com.connect.chat.ACTION_ANSWER_GROUP_CALL"
+        const val ACTION_DECLINE_GROUP_CALL = "com.connect.chat.ACTION_DECLINE_GROUP_CALL"
+        const val ACTION_OPEN_ACTIVE_GROUP_CALL = "com.connect.chat.ACTION_OPEN_ACTIVE_GROUP_CALL"
+        const val ACTION_LEAVE_GROUP_CALL = "com.connect.chat.ACTION_LEAVE_GROUP_CALL"
+        const val ACTION_TOGGLE_GROUP_MUTE = "com.connect.chat.ACTION_TOGGLE_GROUP_MUTE"
         const val ACTION_DIRECT_REPLY = "com.connect.chat.ACTION_DIRECT_REPLY"
         const val ACTION_MARK_READ = "com.connect.chat.ACTION_MARK_READ"
 
         const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
         const val EXTRA_CONTACT_ID = "extra_contact_id"
         const val EXTRA_CONTACT_NAME = "extra_contact_name"
+        const val EXTRA_GROUP_ID = "extra_group_id"
+        const val EXTRA_GROUP_NAME = "extra_group_name"
+        const val EXTRA_IS_GROUP_CALL = "extra_is_group_call"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_CALL_ID = "extra_call_id"
         const val EXTRA_CALLER_ID = "extra_caller_id"
@@ -711,5 +1026,11 @@ class ConnectNotificationManager(private val context: Context) {
         private const val REQ_ONGOING_CALL = 105
         private const val REQ_HANGUP_CALL = 106
         private const val REQ_TOGGLE_MUTE_CALL = 107
+        private const val REQ_INCOMING_GROUP_CALL_FULLSCREEN = 108
+        private const val REQ_ANSWER_GROUP_CALL = 109
+        private const val REQ_DECLINE_GROUP_CALL = 110
+        private const val REQ_ONGOING_GROUP_CALL = 111
+        private const val REQ_LEAVE_GROUP_CALL = 112
+        private const val REQ_TOGGLE_GROUP_MUTE = 113
     }
 }

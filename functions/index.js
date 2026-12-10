@@ -3,6 +3,7 @@
 const { onRequest } = require("firebase-functions/v2/https");
 const { onMessagePublished } = require("firebase-functions/v2/pubsub");
 const { setGlobalOptions } = require("firebase-functions/v2");
+const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const {
   CHANNEL,
@@ -16,9 +17,19 @@ const {
   acceptInvitation,
   revokeInvitation,
 } = require("./invitePolicy");
+const { generateSmartReplies } = require("./smartReplyPolicy");
 const { createPlayApiClient } = require("./monetization/playApiClient");
 const monetization = require("./monetization/monetizationService");
 const platformAdmin = require("./platformAdminService");
+const botAdmin = require("./bot/botAdmin");
+const botConfig = require("./bot/botConfiguration");
+const botMgmt = require("./bot/botManagement");
+const botDeletion = require("./bot/botDeletion");
+const botExec = require("./bot/botExecution");
+const botMembership = require("./bot/botMembership");
+const groupCallService = require("./calls/groupCallService");
+
+const GEMINI_API_KEY = defineSecret("GEMINI_API_KEY");
 
 const PRODUCTION_RTDB_URL = "https://connect-cd680-default-rtdb.asia-southeast1.firebasedatabase.app";
 const RTDN_PUBSUB_TOPIC = process.env.PLAY_RTDN_TOPIC || "play-rtdn-subscriptions";
@@ -228,7 +239,7 @@ exports.createInvitation = onRequest(async (req, res) => {
       expiresInMs: body.expiresInMs,
       inviterName: body.inviterName || decoded.name || "ZeroTrace User",
       inviterUsername: body.inviterUsername || "",
-      inviterAvatarSeed: body.inviterAvatarSeed || decoded.uid,
+      inviterAvatarSeed: body.inviterAvatarSeed || "",
       method: body.method || "LINK",
       recipientKeyHash: body.recipientKeyHash || "",
       replaceDuplicate: body.replaceDuplicate === true,
@@ -425,10 +436,12 @@ exports.inviteBusinessMember = onRequest(async (req, res) => {
     const body = parseJsonBody(req);
     const out = await monetization.inviteBusinessMember({
       firestore: admin.firestore(),
+      rtdb: admin.database(),
       businessId: body.businessId,
       inviterUid: decoded.uid,
       targetUid: body.targetUid || "",
       targetEmail: body.targetEmail || "",
+      targetUsername: body.targetUsername || "",
       role: body.role || "AGENT",
     });
     res.status(200).json(out);
@@ -499,6 +512,7 @@ exports.listPublicBusinesses = onRequest(async (req, res) => {
     const body = parseJsonBody(req);
     const out = await monetization.listPublicBusinesses({
       firestore: admin.firestore(),
+      rtdb: admin.database(),
       query: body.query || "",
       limit: body.limit || 25,
     });
@@ -743,6 +757,779 @@ exports.adminRevokeInviteToken = onRequest(async (req, res) => {
       actor: actorFromDecoded(decoded),
       tokenHash: body.tokenHash,
       reason: body.reason || "Revoked by Super Admin",
+    });
+    res.status(200).json(out);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// =========================================================================
+// CLOUD AI SMART REPLIES (AUTHENTICATED, SECRET-MANAGER BACKED)
+// =========================================================================
+
+exports.generateSmartReplies = onRequest(
+  { secrets: [GEMINI_API_KEY] },
+  async (req, res) => {
+    if (!handleCorsAndMethod(req, res)) return;
+    try {
+      const decoded = await authenticateRequest(req, { checkAppCheck: true });
+      const body = parseJsonBody(req);
+      const out = await generateSmartReplies({
+        db: admin.database(),
+        requesterUid: decoded.uid,
+        body,
+        apiKey: GEMINI_API_KEY.value(),
+      });
+      res.status(200).json(out);
+    } catch (err) {
+      handleError(res, err);
+    }
+  }
+);
+
+// =========================================================================
+// ATOMIC ACCOUNT DELETION (AUTHENTICATED, RECENT-LOGIN PROTECTED)
+// =========================================================================
+
+exports.deleteUserAccount = onRequest(async (req, res) => {
+  if (!handleCorsAndMethod(req, res)) return;
+  try {
+    const decoded = await authenticateRequest(req, { checkAppCheck: false });
+    const out = await monetization.deleteUserAccount({
+      firestore: admin.firestore(),
+      rtdb: admin.database(),
+      auth: admin.auth(),
+      decoded,
+    });
+    res.status(200).json(out);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// =========================================================================
+// ADMIN, BOT MANAGEMENT & GROUP AUTOMATION ENDPOINTS
+// =========================================================================
+
+function createActorEndpoint(handler, { checkAppCheck = true } = {}) {
+  return onRequest(async (req, res) => {
+    if (!handleCorsAndMethod(req, res)) return;
+    try {
+      const decoded = await authenticateRequest(req, { checkAppCheck });
+      const firestore = admin.firestore();
+      const rtdb = admin.database();
+      const auth = admin.auth();
+      const actor = await botAdmin.resolveAuthenticatedActor({ firestore, rtdb, decoded });
+      const body = parseJsonBody(req);
+      const requestId = req.get("X-Request-Id") || "";
+      const out = await handler({ firestore, rtdb, auth, decoded, actor, body, requestId });
+      res.status(200).json(out);
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+}
+
+// --- Super Admin: Admin Hierarchy & Bot Governance ---
+exports.adminCreateBotAdmin = createActorEndpoint(({ firestore, auth, rtdb, actor, body, requestId }) =>
+  botAdmin.createAdmin({
+    firestore,
+    auth,
+    rtdb,
+    actor,
+    targetUid: body.targetUid || "",
+    email: body.email || "",
+    displayName: body.displayName || "",
+    quotaOverride: body.quotaOverride || null,
+    requestId,
+  })
+);
+
+exports.adminSuspendBotAdmin = createActorEndpoint(({ firestore, auth, actor, body, requestId }) =>
+  botAdmin.suspendAdmin({
+    firestore,
+    auth,
+    actor,
+    targetUid: body.targetUid,
+    reason: body.reason || "",
+    requestId,
+  })
+);
+
+exports.adminReactivateBotAdmin = createActorEndpoint(({ firestore, auth, actor, body, requestId }) =>
+  botAdmin.reactivateAdmin({
+    firestore,
+    auth,
+    actor,
+    targetUid: body.targetUid,
+    requestId,
+  })
+);
+
+exports.adminRemoveBotAdmin = createActorEndpoint(({ firestore, auth, actor, body, requestId }) =>
+  botAdmin.removeAdminRole({
+    firestore,
+    auth,
+    actor,
+    targetUid: body.targetUid,
+    reason: body.reason || "",
+    requestId,
+  })
+);
+
+exports.adminListBotAdmins = createActorEndpoint(({ firestore, actor }) =>
+  botAdmin.listAdmins({ firestore, actor })
+);
+
+exports.adminListAllBots = createActorEndpoint(({ firestore, actor, body }) =>
+  botMgmt.listAllBots({
+    firestore,
+    actor,
+    ownerAdminId: body.ownerAdminId || "",
+    status: body.status || "",
+    botType: body.botType || "",
+    query: body.query || "",
+    pageSize: body.pageSize || 50,
+    offset: body.offset || 0,
+  })
+);
+
+exports.adminSuspendBot = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.suspendAnyBot({
+    firestore,
+    actor,
+    botId: body.botId,
+    reason: body.reason || "",
+    requestId,
+  })
+);
+
+exports.adminUnsuspendBot = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.unsuspendAnyBot({
+    firestore,
+    actor,
+    botId: body.botId,
+    requestId,
+  })
+);
+
+exports.adminDeleteBot = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.deleteBot({
+    firestore,
+    actor,
+    botId: body.botId,
+    requestId,
+  })
+);
+
+exports.adminTransferBotOwnership = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.transferBotOwnership({
+    firestore,
+    actor,
+    botId: body.botId,
+    newOwnerAdminId: body.newOwnerAdminId,
+    requestId,
+  })
+);
+
+exports.adminGetGlobalBotPolicy = createActorEndpoint(async ({ firestore, actor }) => {
+  botAdmin.assertActiveAdminActor(actor);
+  return { policy: await botAdmin.getGlobalBotPolicy({ firestore }) };
+});
+
+exports.adminUpdateGlobalBotPolicy = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.updateGlobalBotPolicy({
+    firestore,
+    actor,
+    policyUpdates: body.policy || body,
+    requestId,
+  })
+);
+
+exports.adminSetAdminBotQuota = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.setAdminBotQuota({
+    firestore,
+    actor,
+    targetAdminUid: body.targetAdminUid,
+    maxBotsPerAdmin: body.maxBotsPerAdmin,
+    maxActiveBots: body.maxActiveBots,
+    requestId,
+  })
+);
+
+exports.adminViewBotAuditLogs = createActorEndpoint(({ firestore, actor, body }) =>
+  botMgmt.viewBotAuditLogs({
+    firestore,
+    actor,
+    botId: body.botId || "",
+    ownerAdminId: body.ownerAdminId || "",
+    action: body.action || "",
+    limit: body.limit || 100,
+  })
+);
+
+exports.adminViewBotUsage = createActorEndpoint(({ firestore, actor, body }) =>
+  botMgmt.viewBotUsage({
+    firestore,
+    actor,
+    botId: body.botId || "",
+    date: body.date || "",
+  })
+);
+
+exports.adminListBotDeletionJobs = createActorEndpoint(({ firestore, actor, body }) =>
+  botDeletion.listBotDeletionJobs({
+    firestore,
+    actor,
+    limit: body.limit || 30,
+  })
+);
+
+exports.adminCancelBotDeletionJob = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botDeletion.cancelBotDeletionJob({
+    firestore,
+    actor,
+    jobId: body.jobId,
+    requestId,
+  })
+);
+
+// --- Admin: Bot Creation, Management, Configuration & Execution ---
+exports.createBot = createActorEndpoint(({ firestore, rtdb, actor, body, requestId }) =>
+  botMgmt.createBot({ firestore, rtdb, actor, payload: body, requestId })
+);
+
+exports.getOwnedBots = createActorEndpoint(({ firestore, actor, body }) =>
+  botMgmt.getOwnedBots({
+    firestore,
+    actor,
+    query: body.query || "",
+    status: body.status || "",
+    botType: body.botType || "",
+    sortBy: body.sortBy || "updatedAt",
+    pageSize: body.pageSize || 25,
+    offset: body.offset || 0,
+  })
+);
+
+exports.getBotDetails = createActorEndpoint(({ firestore, actor, body }) =>
+  botMgmt.getBotDetails({ firestore, actor, botId: body.botId })
+);
+
+exports.updateBotProfile = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.updateBotProfile({
+    firestore,
+    actor,
+    botId: body.botId,
+    updates: body.updates || body,
+    requestId,
+  })
+);
+
+exports.getBotConfiguration = createActorEndpoint(({ firestore, actor, body }) =>
+  botConfig.getBotConfiguration({ firestore, actor, botId: body.botId })
+);
+
+exports.updateBotConfiguration = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botConfig.updateBotConfiguration({
+    firestore,
+    actor,
+    botId: body.botId,
+    configuration: body.configuration || body,
+    requestId,
+  })
+);
+
+exports.pauseBot = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.pauseBot({ firestore, actor, botId: body.botId, requestId })
+);
+
+exports.resumeBot = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.resumeBot({ firestore, actor, botId: body.botId, requestId })
+);
+
+exports.deleteBot = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botMgmt.deleteBot({ firestore, actor, botId: body.botId, requestId })
+);
+
+exports.requestDeleteAllOwnedBots = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botDeletion.requestDeleteAllOwnedBots({
+    firestore,
+    actor,
+    targetOwnerUid: body.targetOwnerUid || "",
+    confirmPhrase: body.confirmPhrase || "",
+    requestId,
+  })
+);
+
+exports.processBotDeletionJob = createActorEndpoint(({ firestore, actor, body, requestId }) =>
+  botDeletion.processBotDeletionJob({
+    firestore,
+    actor,
+    jobId: body.jobId,
+    maxBatches: body.maxBatches || 10,
+    requestId,
+  })
+);
+
+exports.getBotDeletionJobStatus = createActorEndpoint(({ firestore, actor, body }) =>
+  botDeletion.getBotDeletionJobStatus({ firestore, actor, jobId: body.jobId })
+);
+
+exports.addBotToGroup = createActorEndpoint(({ firestore, rtdb, actor, body, requestId }) =>
+  botMembership.addBotToGroup({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    botId: body.botId,
+    requestId,
+  })
+);
+
+exports.removeBotFromGroup = createActorEndpoint(({ firestore, rtdb, actor, body, requestId }) =>
+  botMembership.removeBotFromGroup({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    botId: body.botId,
+    requestId,
+  })
+);
+
+exports.listBotGroups = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.listBotGroups({ firestore, actor, botId: body.botId })
+);
+
+exports.listPermittedGroups = createActorEndpoint(({ firestore, actor }) =>
+  botMembership.listPermittedGroups({ firestore, actor })
+);
+
+exports.sendManualBotMessage = createActorEndpoint(({ firestore, rtdb, actor, body, requestId }) =>
+  botExec.sendManualBotMessage({
+    firestore,
+    rtdb,
+    actor,
+    botId: body.botId,
+    groupId: body.groupId,
+    text: body.text || "",
+    actionType: body.actionType || "SEND_TEXT",
+    templateKey: body.templateKey || "",
+    replyToMessageId: body.replyToMessageId || "",
+    idempotencyKey: body.idempotencyKey || "",
+    requestId,
+  })
+);
+
+exports.processBotTrigger = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botExec.processBotTrigger({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    triggerType: body.triggerType,
+    triggerContext: body.triggerContext || {},
+    targetBotId: body.targetBotId || "",
+  })
+);
+
+exports.getBotActivity = createActorEndpoint(({ firestore, actor, body }) =>
+  botExec.getBotActivity({
+    firestore,
+    actor,
+    botId: body.botId,
+    limit: body.limit || 50,
+  })
+);
+
+// --- Group Messaging, Membership, Invitations & Moderation ---
+exports.createGroup = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.createGroup({ firestore, rtdb, actor, payload: body })
+);
+
+exports.listMyGroups = createActorEndpoint(({ firestore, actor }) =>
+  botMembership.listMyGroups({ firestore, actor })
+);
+
+exports.getGroupDetails = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.getGroupDetails({ firestore, actor, groupId: body.groupId })
+);
+
+exports.updateGroup = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.updateGroup({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    updates: body.updates || body,
+  })
+);
+
+exports.updateGroupPermissions = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.updateGroupPermissions({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    settings: body.settings || body,
+  })
+);
+
+exports.addGroupMembers = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.addGroupMembers({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    memberUids: body.memberUids || [],
+  })
+);
+
+exports.removeGroupMember = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.removeGroupMember({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.promoteGroupAdmin = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.promoteGroupAdmin({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.demoteGroupAdmin = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.demoteGroupAdmin({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.transferGroupOwnership = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.transferGroupOwnership({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    newOwnerUid: body.newOwnerUid,
+  })
+);
+
+exports.leaveGroup = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.leaveGroup({ firestore, rtdb, actor, groupId: body.groupId })
+);
+
+exports.deleteGroup = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.deleteGroup({ firestore, actor, groupId: body.groupId })
+);
+
+exports.createGroupInvitation = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.createGroupInvitation({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    maxUses: body.maxUses,
+    expiresInMs: body.expiresInMs,
+    approvalRequired: body.approvalRequired ?? null,
+  })
+);
+
+exports.revokeGroupInvitation = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.revokeGroupInvitation({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    inviteId: body.inviteId,
+  })
+);
+
+exports.previewGroupInvitation = createActorEndpoint(({ firestore, body }) =>
+  botMembership.previewGroupInvitation({ firestore, token: body.token })
+);
+
+exports.joinGroup = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.joinGroup({ firestore, rtdb, actor, token: body.token })
+);
+
+exports.requestGroupJoin = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.requestGroupJoin({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    note: body.note || "",
+  })
+);
+
+exports.listGroupJoinRequests = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.listGroupJoinRequests({ firestore, actor, groupId: body.groupId })
+);
+
+exports.approveGroupJoin = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.approveGroupJoin({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.rejectGroupJoin = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.rejectGroupJoin({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.sendGroupMessage = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.sendGroupMessage({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    payload: body,
+  })
+);
+
+exports.listGroupMessages = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.listGroupMessages({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    beforeTimestamp: body.beforeTimestamp || null,
+    limit: body.limit || 40,
+  })
+);
+
+exports.editGroupMessage = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.editGroupMessage({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+    newContent: body.newContent,
+  })
+);
+
+exports.deleteGroupMessage = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.deleteGroupMessage({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+    deleteForEveryone: body.deleteForEveryone !== false,
+  })
+);
+
+exports.pinGroupMessage = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.pinGroupMessage({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+  })
+);
+
+exports.unpinGroupMessage = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.unpinGroupMessage({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+  })
+);
+
+exports.addGroupReaction = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.addGroupReaction({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+    emoji: body.emoji,
+  })
+);
+
+exports.removeGroupReaction = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.removeGroupReaction({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+  })
+);
+
+exports.acknowledgeAnnouncement = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.acknowledgeAnnouncement({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId,
+  })
+);
+
+exports.updateGroupNotificationPreference = createActorEndpoint(({ firestore, actor, body }) =>
+  botMembership.updateGroupNotificationPreference({
+    firestore,
+    actor,
+    groupId: body.groupId,
+    preference: body.preference,
+  })
+);
+
+exports.reportGroupContent = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  botMembership.reportGroupContent({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    messageId: body.messageId || "",
+    reason: body.reason || "SPAM",
+    details: body.details || "",
+  })
+);
+
+// =========================================================================
+// GROUP VOICE, VIDEO & SCREEN SHARING CALLS (LIVEKIT SFU + SERVER AUTH)
+// =========================================================================
+
+exports.createGroupCall = createActorEndpoint(({ firestore, rtdb, actor, body, requestId }) =>
+  groupCallService.createGroupCall({
+    firestore,
+    rtdb,
+    actor,
+    groupId: body.groupId,
+    callType: body.callType || "AUDIO",
+    inviteMemberUids: Array.isArray(body.inviteMemberUids) ? body.inviteMemberUids : [],
+    idempotencyKey: body.idempotencyKey || requestId || "",
+  })
+);
+
+exports.inviteGroupCallParticipant = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.inviteGroupCallParticipant({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.joinGroupCall = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.joinGroupCall({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+    ttlSeconds: body.ttlSeconds,
+  })
+);
+
+exports.issueLiveKitToken = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.issueLiveKitToken({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+    ttlSeconds: body.ttlSeconds,
+    expectedTokenVersion: body.expectedTokenVersion,
+  })
+);
+
+exports.leaveGroupCall = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.leaveGroupCall({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+    decline: Boolean(body.decline),
+  })
+);
+
+exports.endGroupCall = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.endGroupCall({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+  })
+);
+
+exports.removeCallParticipant = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.removeCallParticipant({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+    targetUid: body.targetUid,
+  })
+);
+
+exports.updateCallPermissions = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.updateCallPermissions({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+    body,
+  })
+);
+
+exports.getGroupCallState = createActorEndpoint(({ firestore, rtdb, actor, body }) =>
+  groupCallService.getGroupCallState({
+    firestore,
+    rtdb,
+    actor,
+    callId: body.callId,
+  })
+);
+
+exports.listGroupCallHistory = createActorEndpoint(({ firestore, actor, body }) =>
+  groupCallService.listGroupCallHistory({
+    firestore,
+    actor,
+    groupId: body.groupId || "",
+    limit: body.limit,
+  })
+);
+
+exports.handleLiveKitWebhook = onRequest(async (req, res) => {
+  setSecurityHeaders(res);
+  if (req.method === "OPTIONS") {
+    res.status(204).send("");
+    return;
+  }
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed. Use POST." });
+    return;
+  }
+  try {
+    const rawBody = req.rawBody
+      ? req.rawBody.toString("utf8")
+      : (typeof req.body === "string" ? req.body : JSON.stringify(req.body || {}));
+    const authHeader = req.get("Authorization") || req.get("authorization") || req.get("Authorize") || "";
+    const out = await groupCallService.handleLiveKitWebhook({
+      firestore: admin.firestore(),
+      rtdb: admin.database(),
+      rawBody,
+      authHeader,
     });
     res.status(200).json(out);
   } catch (err) {

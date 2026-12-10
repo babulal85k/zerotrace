@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,21 +52,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.connect.chat.ConnectApp
 import com.connect.chat.MainActivity
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.CallType
+import com.connect.chat.data.local.models.GroupCallType
 import com.connect.chat.service.ConnectNotificationManager
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectTheme
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import kotlinx.coroutines.launch
 
@@ -75,7 +83,11 @@ class IncomingCallActivity : ComponentActivity() {
         configureLockscreenWindow()
         enableEdgeToEdge()
 
+        val isGroupCall = intent.getBooleanExtra(ConnectNotificationManager.EXTRA_IS_GROUP_CALL, false)
         val initialCallId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALL_ID).orEmpty()
+        val initialGroupId = intent.getStringExtra(ConnectNotificationManager.EXTRA_GROUP_ID).orEmpty()
+        val initialGroupName = intent.getStringExtra(ConnectNotificationManager.EXTRA_GROUP_NAME).orEmpty()
+            .ifBlank { "ZeroTrace Group" }
         val initialCallerId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_ID).orEmpty()
         val initialCallerName = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALLER_NAME).orEmpty()
             .ifBlank { "ZeroTrace Caller" }
@@ -89,25 +101,75 @@ class IncomingCallActivity : ComponentActivity() {
         setContent {
             val app = ConnectApp.instance
             val liveIncoming by app.firebaseRelay.incomingCall.collectAsStateWithLifecycle()
+            val liveGroupIncoming by app.firebaseRelay.incomingGroupCall.collectAsStateWithLifecycle()
             val scope = rememberCoroutineScope()
             var isClosing by remember { mutableStateOf(false) }
 
-            val callId = liveIncoming?.callId ?: initialCallId
-            val callerId = liveIncoming?.callerId ?: initialCallerId
-            val callerName = liveIncoming?.callerName ?: initialCallerName
-            val callerHandle = liveIncoming?.callerHandle ?: initialCallerHandle
-            val callType = liveIncoming?.callType ?: initialCallType
+            val callId = if (isGroupCall) liveGroupIncoming?.callId ?: initialCallId else liveIncoming?.callId ?: initialCallId
+            val groupId = if (isGroupCall) liveGroupIncoming?.groupId ?: initialGroupId else ""
+            val groupName = if (isGroupCall) liveGroupIncoming?.groupName ?: initialGroupName else ""
+            val callerId = if (isGroupCall) liveGroupIncoming?.inviterUid ?: initialCallerId else liveIncoming?.callerId ?: initialCallerId
+            val callerName = if (isGroupCall) liveGroupIncoming?.inviterName ?: initialCallerName else liveIncoming?.callerName ?: initialCallerName
+            val callerHandle = if (isGroupCall) "" else liveIncoming?.callerHandle ?: initialCallerHandle
+            val callType = if (isGroupCall) {
+                if (liveGroupIncoming?.callType == GroupCallType.VIDEO) CallType.VIDEO else initialCallType
+            } else {
+                liveIncoming?.callType ?: initialCallType
+            }
 
             // If caller cancelled or another surface handled the call, close automatically
-            LaunchedEffect(liveIncoming) {
-                if (liveIncoming == null && !isClosing && app.callManager.currentCall.value == null) {
-                    isClosing = true
-                    finish()
+            LaunchedEffect(liveIncoming, liveGroupIncoming, isGroupCall) {
+                if (isGroupCall) {
+                    if (liveGroupIncoming == null && !isClosing && !app.groupCallManager.uiState.value.hasActiveCall) {
+                        isClosing = true
+                        finish()
+                    }
+                } else {
+                    if (liveIncoming == null && !isClosing && app.callManager.currentCall.value == null) {
+                        isClosing = true
+                        finish()
+                    }
                 }
             }
 
             fun acceptAndLaunchCall() {
                 if (isClosing) return
+                if (isGroupCall) {
+                    if (app.callManager.isCallActive()) {
+                        Toast.makeText(
+                            this@IncomingCallActivity,
+                            "End your current 1:1 call before joining a group call.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return
+                    }
+                    isClosing = true
+                    app.notificationManager.dismissIncomingGroupCallAlert()
+                    val mainIntent = Intent(this@IncomingCallActivity, MainActivity::class.java).apply {
+                        action = ConnectNotificationManager.ACTION_ANSWER_GROUP_CALL
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(ConnectNotificationManager.EXTRA_CALL_ID, callId)
+                        putExtra(ConnectNotificationManager.EXTRA_GROUP_ID, groupId)
+                        putExtra(ConnectNotificationManager.EXTRA_GROUP_NAME, groupName)
+                        putExtra(ConnectNotificationManager.EXTRA_CALL_TYPE, callType.name)
+                    }
+                    startActivity(mainIntent)
+                    finish()
+                    return
+                }
+                val groupState = app.groupCallManager.uiState.value
+                if (groupState.hasActiveCall || groupState.isJoining ||
+                    !app.callManager.acceptIncomingCall(callId, callerId, callerName, callType)
+                ) {
+                    Toast.makeText(
+                        this@IncomingCallActivity,
+                        "End your active group call before answering a 1:1 call.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return
+                }
                 isClosing = true
                 app.notificationManager.dismissIncomingCallAlert()
                 scope.launch {
@@ -118,7 +180,6 @@ class IncomingCallActivity : ComponentActivity() {
                         markSaved = true
                     )
                 }
-                app.callManager.acceptIncomingCall(callId, callerId, callerName, callType)
                 val mainIntent = Intent(this@IncomingCallActivity, MainActivity::class.java).apply {
                     action = ConnectNotificationManager.ACTION_OPEN_ACTIVE_CALL
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -140,19 +201,30 @@ class IncomingCallActivity : ComponentActivity() {
                 }
             }
 
-            ConnectTheme(darkTheme = true) {
+            val liveThemeConfig by app.themeManager.themeConfig.collectAsStateWithLifecycle()
+            ConnectTheme(themeConfig = liveThemeConfig) {
+                val themeConfig = LocalThemeConfig.current
                 val tokens = LocalZeroTraceTokens.current
+                val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+                val shouldAnimateRing = lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+                    !themeConfig.animations.isReducedOrOff &&
+                    themeConfig.animations.onlinePulseAnimated
+
                 ConnectAmbientBackground(modifier = Modifier.fillMaxSize()) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "incomingRing")
-                    val pulseScale by infiniteTransition.animateFloat(
-                        initialValue = 1f,
-                        targetValue = 1.25f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1100, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "pulse"
-                    )
+                    val pulseScaleState: State<Float>? = if (shouldAnimateRing) {
+                        val infiniteTransition = rememberInfiniteTransition(label = "incomingRing")
+                        infiniteTransition.animateFloat(
+                            initialValue = 1f,
+                            targetValue = 1.25f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1100, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "pulse"
+                        )
+                    } else {
+                        null
+                    }
 
                     Column(
                         modifier = Modifier
@@ -178,7 +250,11 @@ class IncomingCallActivity : ComponentActivity() {
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "ZeroTrace Encrypted ${if (callType == CallType.VIDEO) "Video" else "Audio"} Call",
+                                    text = if (isGroupCall) {
+                                        "ZeroTrace Group ${if (callType == CallType.VIDEO) "Video" else "Audio"} Call"
+                                    } else {
+                                        "ZeroTrace Encrypted ${if (callType == CallType.VIDEO) "Video" else "Audio"} Call"
+                                    },
                                     color = tokens.secondaryAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -201,7 +277,11 @@ class IncomingCallActivity : ComponentActivity() {
                                     Box(
                                         modifier = Modifier
                                             .size(118.dp)
-                                            .scale(pulseScale)
+                                            .graphicsLayer {
+                                                val s = pulseScaleState?.value ?: 1.08f
+                                                scaleX = s
+                                                scaleY = s
+                                            }
                                             .clip(CircleShape)
                                             .background(tokens.primaryAccent.copy(alpha = 0.18f))
                                     )
@@ -211,9 +291,13 @@ class IncomingCallActivity : ComponentActivity() {
                                     } else {
                                         emptyMap()
                                     }
+                                    val safeCallerName = PublicIdentityUtils.resolvePublicDisplayName(
+                                        callerName,
+                                        internalUid = callerId
+                                    )
                                     AvatarView(
-                                        name = callerName,
-                                        seed = callerId,
+                                        name = safeCallerName,
+                                        seed = PublicIdentityUtils.opaqueAvatarSeed(callerId),
                                         size = 96.dp,
                                         isOnline = true,
                                         photoPath = avatarPhotos[callerId]
@@ -223,16 +307,28 @@ class IncomingCallActivity : ComponentActivity() {
                                 Spacer(modifier = Modifier.height(22.dp))
 
                                 Text(
-                                    text = callerName,
+                                    text = if (isGroupCall) {
+                                        groupName.ifBlank { "ZeroTrace Group" }
+                                    } else {
+                                        PublicIdentityUtils.resolvePublicDisplayName(callerName, internalUid = callerId)
+                                    },
                                     fontSize = 26.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
 
-                                if (callerHandle.isNotBlank()) {
+                                val displayCallerHandle = if (isGroupCall) {
+                                    "Invited by ${PublicIdentityUtils.resolvePublicDisplayName(callerName, internalUid = callerId)}"
+                                } else {
+                                    PublicIdentityUtils.resolvePublicHandle(
+                                        phoneOrHandle = callerHandle,
+                                        internalUid = callerId
+                                    )
+                                }
+                                if (displayCallerHandle.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = callerHandle,
+                                        text = displayCallerHandle,
                                         fontSize = 14.sp,
                                         color = tokens.secondaryAccent,
                                         fontWeight = FontWeight.Medium
@@ -250,7 +346,11 @@ class IncomingCallActivity : ComponentActivity() {
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Incoming ${if (callType == CallType.VIDEO) "video" else "voice"} call...",
+                                        text = if (isGroupCall) {
+                                            "Incoming group ${if (callType == CallType.VIDEO) "video" else "voice"} call..."
+                                        } else {
+                                            "Incoming ${if (callType == CallType.VIDEO) "video" else "voice"} call..."
+                                        },
                                         fontSize = 15.sp,
                                         color = Color.White.copy(alpha = 0.78f)
                                     )
@@ -269,9 +369,18 @@ class IncomingCallActivity : ComponentActivity() {
                                 IconButton(
                                     onClick = {
                                         isClosing = true
-                                        app.notificationManager.dismissIncomingCallAlert()
-                                        if (callId.isNotBlank()) {
-                                            app.callManager.declineIncomingCall(callId)
+                                        if (isGroupCall) {
+                                            app.notificationManager.dismissIncomingGroupCallAlert()
+                                            if (callId.isNotBlank()) {
+                                                scope.launch {
+                                                    app.groupCallManager.declineIncomingCall(callId)
+                                                }
+                                            }
+                                        } else {
+                                            app.notificationManager.dismissIncomingCallAlert()
+                                            if (callId.isNotBlank()) {
+                                                app.callManager.declineIncomingCall(callId)
+                                            }
                                         }
                                         finish()
                                     },
@@ -318,7 +427,7 @@ class IncomingCallActivity : ComponentActivity() {
                                     Icon(
                                         imageVector = if (callType == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
                                         contentDescription = "Accept Call",
-                                        tint = Color(0xFF041426),
+                                        tint = if (themeConfig.colors.isDark) themeConfig.colors.background else themeConfig.colors.primaryText,
                                         modifier = Modifier.size(32.dp)
                                     )
                                 }

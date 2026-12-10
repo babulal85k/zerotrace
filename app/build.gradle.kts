@@ -66,8 +66,12 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
 
-  // WebRTC for Realtime Audio & Video Calling
+  // WebRTC for Realtime Audio & Video Calling (1:1 calls)
   implementation(libs.webrtc)
+
+  // LiveKit SFU SDK for Group Voice, Video & Screen Sharing Calls
+  implementation(libs.livekit.android)
+  implementation(libs.livekit.compose)
 
   // Firebase Realtime Database & Auth (for realtime signaling and ephemeral message delivery)
   implementation(libs.firebase.database)
@@ -114,4 +118,8 @@ dependencies {
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
   implementation(libs.mlkit.barcode.scanning)
+
+  // Local Encrypted Database (SQLCipher Android with 16 KB page-size support)
+  implementation(libs.sqlcipher.android)
+  implementation(libs.androidx.sqlite)
 }

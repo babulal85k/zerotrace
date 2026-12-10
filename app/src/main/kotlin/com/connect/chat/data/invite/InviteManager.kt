@@ -8,10 +8,12 @@ import android.net.Uri
 import android.util.Log
 import com.android.installreferrer.api.InstallReferrerClient
 import com.android.installreferrer.api.InstallReferrerStateListener
+import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.FirebaseTransitConfig
 import com.connect.chat.data.local.ChatPreferences
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.InvitationPreview
 import com.connect.chat.data.local.models.InvitationRecord
@@ -24,6 +26,7 @@ import com.connect.chat.data.local.models.InvitePreviewResult
 import com.connect.chat.data.local.models.InviteRedemptionEvent
 import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.data.local.models.ProfilePhotoVisibility
+import com.connect.chat.data.local.models.SystemFeature
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
@@ -233,7 +236,7 @@ class InviteManager(
                             name = accepterName,
                             phoneOrHandle = "Connected via Invite",
                             statusMessage = "Connected via ZeroTrace Invite",
-                            avatarSeed = accepterUid,
+                            avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(accepterUid),
                             isOnline = false,
                             isSaved = true,
                             isBlocked = false
@@ -354,6 +357,9 @@ class InviteManager(
         ).getOrThrow().record
     }
 
+    private fun isInvitesFeatureDisabled(): Boolean =
+        ConnectApp.isInitialized && !ConnectApp.instance.firebaseRelay.isFeatureEnabled(SystemFeature.INVITES)
+
     suspend fun createInvitation(
         inviterUid: String,
         inviterName: String,
@@ -366,6 +372,12 @@ class InviteManager(
         replaceDuplicate: Boolean = false
     ): Result<InviteCreationOutcome> = withContext(Dispatchers.IO) {
         runCatching {
+            if (isInvitesFeatureDisabled()) {
+                throw BackendRejectedException(
+                    InviteErrorCode.FEATURE_DISABLED,
+                    "Invites and referral codes are currently disabled by the administrator."
+                )
+            }
             val uid = inviterUid.ifBlank {
                 FirebaseAuth.getInstance().currentUser?.uid
                     ?: throw IllegalStateException("Please sign in to create an invitation.")
@@ -396,7 +408,7 @@ class InviteManager(
 
             val cleanName = inviterName.trim().ifBlank { "ZeroTrace User" }.take(80)
             val usernameSlug = cleanName.lowercase().replace(Regex("[^a-z0-9._-]"), "").take(24)
-            val cleanSeed = inviterAvatarSeed.trim().ifBlank { uid }.take(128)
+            val cleanSeed = PublicIdentityUtils.opaqueAvatarSeed(uid, inviterAvatarSeed).take(128)
 
             val payload = JSONObject()
                 .put("inviteId", inviteId)
@@ -466,6 +478,12 @@ class InviteManager(
     }
 
     suspend fun previewInvitation(rawInput: String): InvitePreviewResult = withContext(Dispatchers.IO) {
+        if (isInvitesFeatureDisabled()) {
+            return@withContext InvitePreviewResult.Error(
+                InviteErrorCode.FEATURE_DISABLED,
+                "Invites and referral codes are currently disabled by the administrator."
+            )
+        }
         val currentUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
         if (currentUid.isBlank()) {
             return@withContext InvitePreviewResult.Error(
@@ -496,7 +514,10 @@ class InviteManager(
                     inviterUid = json.optString("inviterUid"),
                     inviterName = json.optString("inviterName", "ZeroTrace User"),
                     inviterUsername = json.optString("inviterUsername"),
-                    inviterAvatarSeed = json.optString("inviterAvatarSeed"),
+                    inviterAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(
+                        json.optString("inviterUid"),
+                        json.optString("inviterAvatarSeed")
+                    ),
                     inviterAvatarPhotoBase64 = avatarB64,
                     status = status,
                     expiresAt = json.optLong("expiresAt"),
@@ -524,6 +545,12 @@ class InviteManager(
         referralCode: String = "",
         accepterName: String
     ): InviteAcceptResult = withContext(Dispatchers.IO) {
+        if (isInvitesFeatureDisabled()) {
+            return@withContext InviteAcceptResult.Error(
+                InviteErrorCode.FEATURE_DISABLED,
+                "Invites and referral codes are currently disabled by the administrator."
+            )
+        }
         val currentUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
         if (currentUid.isBlank()) {
             return@withContext InviteAcceptResult.Error(
@@ -552,7 +579,10 @@ class InviteManager(
             val inviterUid = inviterObj.optString("uid")
             val inviterName = inviterObj.optString("displayName", "ZeroTrace User")
             val inviterUsername = inviterObj.optString("username")
-            val inviterSeed = inviterObj.optString("avatarSeed", inviterUid).ifBlank { inviterUid }
+            val inviterSeed = PublicIdentityUtils.opaqueAvatarSeed(
+                inviterUid,
+                inviterObj.optString("avatarSeed")
+            )
             val avatarB64 = inviterObj.optString("avatarPhotoBase64").trim()
 
             var photoPath: String? = null
@@ -812,7 +842,10 @@ class InviteManager(
                 inviterUid = inviterUid,
                 inviterName = snap.child("inviterName").getValue(String::class.java).orEmpty().ifBlank { "ZeroTrace User" },
                 inviterUsername = snap.child("inviterUsername").getValue(String::class.java).orEmpty(),
-                inviterAvatarSeed = snap.child("inviterAvatarSeed").getValue(String::class.java).orEmpty().ifBlank { inviterUid },
+                inviterAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(
+                    inviterUid,
+                    snap.child("inviterAvatarSeed").getValue(String::class.java)
+                ),
                 inviterAvatarPhotoBase64 = avatarB64,
                 status = effectiveStatus,
                 expiresAt = expiresAt,
@@ -923,7 +956,10 @@ class InviteManager(
                 referralCodeHash = (map["referralCodeHash"] as? String).orEmpty()
                 inviterName = (map["inviterName"] as? String).orEmpty().ifBlank { "ZeroTrace User" }
                 inviterUsername = (map["inviterUsername"] as? String).orEmpty()
-                inviterAvatarSeed = (map["inviterAvatarSeed"] as? String).orEmpty().ifBlank { inviterUid }
+                inviterAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(
+                    inviterUid,
+                    map["inviterAvatarSeed"] as? String
+                )
 
                 val mutableMap = currentData.value as? MutableMap<String, Any?> ?: HashMap()
                 mutableMap["usedCount"] = nextUsed

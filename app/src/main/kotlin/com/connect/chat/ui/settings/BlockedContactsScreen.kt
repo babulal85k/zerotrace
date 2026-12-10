@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
@@ -94,11 +95,22 @@ fun BlockedContactsScreen(
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AvatarView(name = contact.name, seed = contact.id, size = 36.dp, showOnlineBadge = false)
+                                AvatarView(
+                                    name = contact.name,
+                                    seed = PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
+                                    size = 36.dp,
+                                    showOnlineBadge = false
+                                )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(contact.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                    Text(contact.phoneOrHandle, fontSize = 11.5.sp, color = tokens.secondaryText)
+                                    val safeHandle = PublicIdentityUtils.formatContactSubtitle(
+                                        phoneOrHandle = contact.phoneOrHandle,
+                                        email = contact.email,
+                                        phoneNumber = contact.phoneNumber,
+                                        internalUid = contact.id
+                                    )
+                                    Text(safeHandle, fontSize = 11.5.sp, color = tokens.secondaryText)
                                 }
                             }
                         }
@@ -176,11 +188,22 @@ fun BlockedContactsScreen(
                                     .padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AvatarView(name = contact.name, seed = contact.id, size = 44.dp, showOnlineBadge = false)
+                                AvatarView(
+                                    name = contact.name,
+                                    seed = PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
+                                    size = 44.dp,
+                                    showOnlineBadge = false
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(contact.name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = tokens.primaryText)
-                                    Text(contact.phoneOrHandle, fontSize = 12.sp, color = tokens.secondaryText)
+                                    val safeHandle = PublicIdentityUtils.formatContactSubtitle(
+                                        phoneOrHandle = contact.phoneOrHandle,
+                                        email = contact.email,
+                                        phoneNumber = contact.phoneNumber,
+                                        internalUid = contact.id
+                                    )
+                                    Text(safeHandle, fontSize = 12.sp, color = tokens.secondaryText)
                                 }
                                 OutlinedButton(
                                     onClick = {

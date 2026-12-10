@@ -35,6 +35,45 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 app.callManager.toggleMute()
             }
 
+            ConnectNotificationManager.ACTION_DECLINE_GROUP_CALL -> {
+                val callId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CALL_ID).orEmpty()
+                app.notificationManager.dismissIncomingGroupCallAlert()
+                if (callId.isNotBlank()) {
+                    val pendingResult = goAsync()
+                    CoroutineScope(Dispatchers.IO).launch {
+                        try {
+                            app.groupCallManager.declineIncomingCall(callId)
+                        } finally {
+                            pendingResult.finish()
+                        }
+                    }
+                }
+            }
+
+            ConnectNotificationManager.ACTION_LEAVE_GROUP_CALL -> {
+                app.notificationManager.dismissIncomingGroupCallAlert()
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        app.groupCallManager.leaveCall()
+                    } finally {
+                        GroupCallService.stop(context)
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            ConnectNotificationManager.ACTION_TOGGLE_GROUP_MUTE -> {
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        app.groupCallManager.toggleMute()
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
             ConnectNotificationManager.ACTION_MARK_READ -> {
                 val conversationId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONVERSATION_ID).orEmpty()
                 val contactId = intent.getStringExtra(ConnectNotificationManager.EXTRA_CONTACT_ID).orEmpty()

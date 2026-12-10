@@ -4,7 +4,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +23,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,8 +47,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,9 +66,11 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PushPin
@@ -67,10 +80,10 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -80,6 +93,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,8 +104,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -102,10 +121,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.navigation3.runtime.NavKey
+import com.connect.chat.AppearanceSettings
 import com.connect.chat.AudioCall
 import com.connect.chat.BlockedContacts
+import com.connect.chat.BotManager
 import com.connect.chat.BusinessAccount
 import com.connect.chat.BusinessDiscovery
 import com.connect.chat.ChatDetail
@@ -113,8 +137,12 @@ import com.connect.chat.ConnectApp
 import com.connect.chat.DevicePrivacyInfo
 import com.connect.chat.EncryptionInfo
 import com.connect.chat.GlobalSearch
+import com.connect.chat.GroupChat
+import com.connect.chat.GroupCreate
+import com.connect.chat.GroupJoinPreview
 import com.connect.chat.InviteFriends
 import com.connect.chat.Profile
+import com.connect.chat.SavedContacts
 import com.connect.chat.StorageManagement
 import com.connect.chat.SubscriptionPlans
 import com.connect.chat.SubscriptionStatus
@@ -122,6 +150,7 @@ import com.connect.chat.VideoCall
 import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.firebase.ContactPresence
 import com.connect.chat.data.firebase.LiveTextDraft
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.CallDirection
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
@@ -131,6 +160,7 @@ import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.data.local.models.StorageStats
 import android.widget.Toast
+import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.calls.CallsTabContent
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.NewChatSheetMode
@@ -141,22 +171,29 @@ import com.connect.chat.ui.common.SystemAnnouncementBanner
 import com.connect.chat.ui.components.EmptyChatsState
 import com.connect.chat.ui.components.ZeroTraceBottomNav
 import com.connect.chat.ui.components.ZeroTraceBrandMark
+import com.connect.chat.ui.components.ZeroTraceModalBottomSheet
 import com.connect.chat.ui.components.ZeroTraceFab
 import com.connect.chat.ui.components.ZeroTraceSectionTag
+import com.connect.chat.ui.groups.GroupsTabContent
 import com.connect.chat.ui.settings.SettingsTabContent
 import com.connect.chat.ui.status.StatusTabContent
 import com.connect.chat.ui.subscription.ProUpgradeSheet
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalReduceMotion
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ThemeAnimations
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
 import com.connect.chat.ui.vault.VaultTabContent
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
 private enum class ChatListFilter(val label: String) {
     ALL("All"),
@@ -173,8 +210,10 @@ fun MainScreen(
     onRequestedTabConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
     val tokens = LocalZeroTraceTokens.current
     val reduceMotion = LocalReduceMotion.current
+    val themeAnimations = themeConfig.animations
     val app = ConnectApp.instance
     val repository = app.repository
     val relayManager = app.firebaseRelay
@@ -195,21 +234,19 @@ fun MainScreen(
     val isAppLockEnabled by appLockManager.isAppLockEnabled.collectAsStateWithLifecycle()
     val defaultRealtimeText by chatPreferences.defaultRealtimeText.collectAsStateWithLifecycle()
     val shareOnlineStatus by chatPreferences.shareOnlineStatus.collectAsStateWithLifecycle()
-    val storageStats by repository.getStorageStatsFlow().collectAsStateWithLifecycle(
-        initialValue = StorageStats(0, 0, 0, 0L, 0L)
-    )
     val firebaseStatus by relayManager.connectionStatus.collectAsStateWithLifecycle()
     val userSubscription by relayManager.currentUserSubscription.collectAsStateWithLifecycle()
     val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
     val userModeration by relayManager.currentUserModeration.collectAsStateWithLifecycle()
     val systemConfig by relayManager.systemConfig.collectAsStateWithLifecycle()
 
+    val chatsListState = rememberLazyListState()
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var proUpgradeFeature by remember { mutableStateOf<String?>(null) }
     var dismissedAnnouncementKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            selectedTabIndex = requestedTab.coerceIn(0, 4)
+            selectedTabIndex = requestedTab.coerceIn(0, 5)
             onRequestedTabConsumed()
         }
     }
@@ -232,6 +269,7 @@ fun MainScreen(
     var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var permissionMissingMessage by remember { mutableStateOf<String?>(null) }
     var deleteAccountError by remember { mutableStateOf<String?>(null) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val authedUser = authState as? AuthState.Authenticated
@@ -256,8 +294,10 @@ fun MainScreen(
     }
 
     fun runWithCallPermissions(callType: CallType, action: () -> Unit) {
-        if (!userModeration.canMakeCalls) {
-            Toast.makeText(context, "Calling has been restricted by an administrator.", Toast.LENGTH_LONG).show()
+        if (!userModeration.canMakeCalls || !systemConfig.callsEnabled ||
+            (callType == CallType.VIDEO && !systemConfig.videoCallsEnabled)
+        ) {
+            Toast.makeText(context, "Calling is currently disabled by an administrator.", Toast.LENGTH_LONG).show()
             return
         }
         val granted = if (callType == CallType.VIDEO) {
@@ -318,6 +358,26 @@ fun MainScreen(
         )
     }
 
+    if (isDeletingAccount) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Deleting Account...") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    Text(
+                        "Permanently removing your ZeroTrace account, directory listing, and local data...",
+                        fontSize = 13.sp
+                    )
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
     if (deleteAccountError != null) {
         AlertDialog(
             onDismissRequest = { deleteAccountError = null },
@@ -366,10 +426,10 @@ fun MainScreen(
     }
 
     selectedChatForMenu?.let { conv ->
-        ModalBottomSheet(
+        ZeroTraceModalBottomSheet(
             onDismissRequest = { selectedChatForMenu = null },
             containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
-        ) {
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -383,11 +443,17 @@ fun MainScreen(
                     fontWeight = FontWeight.Bold,
                     color = tokens.primaryText
                 )
-                Text(
-                    text = conv.contactPhoneOrHandle,
-                    fontSize = 12.sp,
-                    color = tokens.secondaryText
+                val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+                    conv.contactPhoneOrHandle,
+                    internalUid = conv.contactId
                 )
+                if (safeHandle.isNotBlank()) {
+                    Text(
+                        text = safeHandle,
+                        fontSize = 12.sp,
+                        color = tokens.secondaryText
+                    )
+                }
                 HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(vertical = 8.dp))
 
                 ChatActionSheetItem(
@@ -438,7 +504,7 @@ fun MainScreen(
                 )
                 ChatActionSheetItem(
                     icon = Icons.Default.PersonRemove,
-                    label = "Delete Contact ID & Chat",
+                    label = "Delete Contact & Chat",
                     tint = tokens.error,
                     onClick = {
                         selectedChatForMenu = null
@@ -470,11 +536,16 @@ fun MainScreen(
     }
 
     contactPendingDelete?.let { conv ->
+        val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+            conv.contactPhoneOrHandle,
+            internalUid = conv.contactId
+        )
+        val targetLabel = if (safeHandle.isNotBlank()) "${conv.contactName} ($safeHandle)" else conv.contactName
         AlertDialog(
             onDismissRequest = { contactPendingDelete = null },
-            title = { Text("Delete Saved Contact ID?") },
+            title = { Text("Delete Saved Contact?") },
             text = {
-                Text("Remove ${conv.contactName} (${conv.contactPhoneOrHandle}) and delete all local messages from this device?")
+                Text("Remove $targetLabel and delete all local messages from this device?")
             },
             confirmButton = {
                 Button(
@@ -483,7 +554,7 @@ fun MainScreen(
                         scope.launch { repository.deleteContact(conv.contactId) }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.error)
-                ) { Text("Delete ID") }
+                ) { Text("Delete") }
             },
             dismissButton = {
                 TextButton(onClick = { contactPendingDelete = null }) { Text("Cancel") }
@@ -496,8 +567,12 @@ fun MainScreen(
         NewConversationBottomSheet(
             contacts = contacts,
             contactAvatarPhotos = contactAvatarPhotos,
-            initialMode = sheetInitialMode,
+            initialMode = if (systemConfig.peopleSearchEnabled) sheetInitialMode else NewChatSheetMode.NEW_CONVERSATION,
             searchRevision = searchRevision,
+            peopleSearchEnabled = systemConfig.peopleSearchEnabled,
+            invitesEnabled = systemConfig.invitesEnabled,
+            callsEnabled = systemConfig.callsEnabled,
+            videoCallsEnabled = systemConfig.callsEnabled && systemConfig.videoCallsEnabled,
             onSearchRemoteUsers = { query, channel -> relayManager.searchUsersByEmailOrPhone(query, channel) },
             onDiscoverContacts = { identifiers -> relayManager.discoverContactsFromAddressBook(identifiers) },
             onVerifyDiscoverable = { targetUid, channel -> relayManager.verifyTargetDiscoverable(targetUid, channel) },
@@ -509,11 +584,17 @@ fun MainScreen(
                     val isDemo = savedContact.id in setOf("c_sarah", "c_alex", "c_connect_team")
                     if (!isDemo) {
                         val me = repository.getCurrentUser()
-                        val myId = me.email ?: me.phoneNumber ?: me.phoneOrHandle
+                        val myHandle = PublicIdentityUtils.resolvePublicHandle(
+                            phoneOrHandle = me.phoneOrHandle,
+                            email = me.email,
+                            phoneNumber = me.phoneNumber,
+                            internalUid = me.id
+                        )
+                        val senderLabel = if (myHandle.isNotBlank()) "${me.name} ($myHandle)" else me.name
                         val inviteMsg = repository.sendMessage(
                             conversationId = convId,
                             recipientId = savedContact.id,
-                            content = "👋 ${me.name} ($myId) saved your ZeroTrace ID. Save theirs to chat & video call!",
+                            content = "👋 $senderLabel added you as a ZeroTrace contact. Save them back to chat & video call!",
                             type = MessageType.SYSTEM
                         )
                         relayManager.sendTransitMessage(inviteMsg, savedContact.id)
@@ -536,8 +617,17 @@ fun MainScreen(
                 runWithCallPermissions(CallType.AUDIO) {
                     scope.launch {
                         repository.startOrGetConversation(contact.copy(isSaved = true))
-                        callManager.startCall(contact.id, contact.name, contact.id, CallType.AUDIO)
-                        onNavigate(AudioCall(contact.id, contact.name))
+                        if (callManager.startCall(
+                                contact.id,
+                                contact.name,
+                                PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
+                                CallType.AUDIO
+                            )
+                        ) {
+                            onNavigate(AudioCall(contact.id, contact.name))
+                        } else {
+                            Toast.makeText(context, "End your active group call before starting a 1:1 call.", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             },
@@ -546,8 +636,17 @@ fun MainScreen(
                 runWithCallPermissions(CallType.VIDEO) {
                     scope.launch {
                         repository.startOrGetConversation(contact.copy(isSaved = true))
-                        callManager.startCall(contact.id, contact.name, contact.id, CallType.VIDEO)
-                        onNavigate(VideoCall(contact.id, contact.name))
+                        if (callManager.startCall(
+                                contact.id,
+                                contact.name,
+                                PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
+                                CallType.VIDEO
+                            )
+                        ) {
+                            onNavigate(VideoCall(contact.id, contact.name))
+                        } else {
+                            Toast.makeText(context, "End your active group call before starting a 1:1 call.", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             },
@@ -573,34 +672,44 @@ fun MainScreen(
                 )
             },
             bottomBar = {
-                val totalUnread = conversations.filter { !it.isMuted }.sumOf { it.unreadCount }
+                val unreadChats = remember(conversations) { conversations.filter { !it.isGroup && !it.isMuted }.sumOf { it.unreadCount } }
+                val unreadGroups = remember(conversations) { conversations.filter { it.isGroup && !it.isMuted }.sumOf { it.unreadCount } }
                 val myId = authedUser?.uid ?: ""
-                val unviewedStatuses = statuses.count { it.ownerId != myId && !it.isViewed }
-                val missedCalls = callRecords.count { it.direction == CallDirection.MISSED }
+                val unviewedStatuses = remember(statuses, myId) { statuses.count { it.ownerId != myId && !it.isViewed } }
+                val missedCalls = remember(callRecords) { callRecords.count { it.direction == CallDirection.MISSED } }
 
                 ZeroTraceBottomNav(
                     selectedIndex = selectedTabIndex,
-                    unreadChatsCount = totalUnread,
+                    unreadChatsCount = unreadChats,
+                    unreadGroupsCount = unreadGroups,
                     unviewedStatusCount = unviewedStatuses,
                     missedCallsCount = missedCalls,
                     onSelectTab = { selectedTabIndex = it }
                 )
             },
             floatingActionButton = {
-                val fabAnimMs = if (reduceMotion) 0 else 200
+                val fabAnimMs = if (reduceMotion || !themeAnimations.navigationTransitionAnimated) 0 else themeAnimations.navigationTransitionMs
+                val showFab = when (selectedTabIndex) {
+                    0, 1 -> true
+                    2 -> systemConfig.statusStoriesEnabled
+                    3 -> systemConfig.callsEnabled
+                    else -> false
+                }
                 AnimatedVisibility(
-                    visible = selectedTabIndex in 0..2,
+                    visible = showFab,
                     enter = scaleIn(initialScale = 0.8f, animationSpec = tween(fabAnimMs)) + fadeIn(tween(fabAnimMs)),
                     exit = scaleOut(targetScale = 0.8f, animationSpec = tween(fabAnimMs)) + fadeOut(tween(fabAnimMs))
                 ) {
                     val fabIcon = when (selectedTabIndex) {
-                        1 -> Icons.Default.Add
-                        2 -> Icons.Default.Call
+                        1 -> Icons.Default.GroupAdd
+                        2 -> Icons.Default.Add
+                        3 -> Icons.Default.Call
                         else -> Icons.Default.AddComment
                     }
                     val fabLabel = when (selectedTabIndex) {
-                        1 -> "Add Status"
-                        2 -> "New Call"
+                        1 -> "Create Group"
+                        2 -> "Add Status"
+                        3 -> "New Call"
                         else -> "New Conversation"
                     }
                     ZeroTraceFab(
@@ -608,13 +717,18 @@ fun MainScreen(
                         contentDescription = fabLabel,
                         onClick = {
                             when (selectedTabIndex) {
-                                1 -> openStatusCreatorTrigger++
-                                2 -> {
+                                1 -> onNavigate(GroupCreate)
+                                2 -> openStatusCreatorTrigger++
+                                3 -> {
                                     sheetInitialMode = NewChatSheetMode.NEW_CONVERSATION
                                     showNewChatSheet = true
                                 }
                                 else -> {
-                                    sheetInitialMode = NewChatSheetMode.FIND_PEOPLE
+                                    sheetInitialMode = if (systemConfig.peopleSearchEnabled) {
+                                        NewChatSheetMode.FIND_PEOPLE
+                                    } else {
+                                        NewChatSheetMode.NEW_CONVERSATION
+                                    }
                                     showNewChatSheet = true
                                 }
                             }
@@ -637,25 +751,29 @@ fun MainScreen(
                     )
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val enterMs = if (reduceMotion) 0 else 240
-                val exitMs = if (reduceMotion) 0 else 150
+                val navEnabled = !reduceMotion && themeAnimations.navigationTransitionAnimated
+                val enterMs = if (!navEnabled) 0 else themeAnimations.navigationTransitionMs
+                val exitMs = if (!navEnabled) 0 else themeAnimations.navigationExitTransitionMs
                 AnimatedContent(
                     targetState = selectedTabIndex,
                     transitionSpec = {
                         val forward = targetState >= initialState
                         (slideInHorizontally(tween(enterMs, easing = FastOutSlowInEasing)) { width ->
-                            if (reduceMotion) 0 else if (forward) width / 14 else -width / 14
+                            if (!navEnabled) 0 else if (forward) width / 14 else -width / 14
                         } + fadeIn(tween(enterMs))) togetherWith
                             (slideOutHorizontally(tween(exitMs)) { width ->
-                                if (reduceMotion) 0 else if (forward) -width / 18 else width / 18
+                                if (!navEnabled) 0 else if (forward) -width / 18 else width / 18
                             } + fadeOut(tween(exitMs)))
                     },
                     label = "mainTabContent"
                 ) { tabIndex ->
                     when (tabIndex) {
                         0 -> {
-                            val convContactIds = remember(conversations) {
-                                conversations.map { it.contactId }.toSet()
+                            val directConversations = remember(conversations) {
+                                conversations.filter { !it.isGroup }
+                            }
+                            val convContactIds = remember(directConversations) {
+                                directConversations.map { it.contactId }.toSet()
                             }
                             val savedWithoutConversation = remember(contacts, convContactIds) {
                                 val demoIds = setOf("c_sarah", "c_alex", "c_connect_team")
@@ -667,12 +785,13 @@ fun MainScreen(
                                 }
                             }
                             ChatsTabContent(
-                                conversations = conversations,
+                                conversations = directConversations,
                                 onlineContacts = realOnlineContacts,
                                 savedContactsWithoutConversation = savedWithoutConversation,
                                 contactPresence = contactPresence,
                                 contactAvatarPhotos = contactAvatarPhotos,
                                 incomingLiveDrafts = incomingLiveDrafts,
+                                listState = chatsListState,
                                 onSearchClick = { onNavigate(GlobalSearch) },
                                 onOnlineContactClick = { contact ->
                                     scope.launch {
@@ -699,13 +818,27 @@ fun MainScreen(
                                     showNewChatSheet = true
                                 },
                                 onFindPeople = {
-                                    sheetInitialMode = NewChatSheetMode.FIND_PEOPLE
+                                    sheetInitialMode = if (systemConfig.peopleSearchEnabled) {
+                                        NewChatSheetMode.FIND_PEOPLE
+                                    } else {
+                                        NewChatSheetMode.NEW_CONVERSATION
+                                    }
                                     showNewChatSheet = true
                                 },
-                                onInviteFriends = { onNavigate(InviteFriends) }
+                                onOpenSavedContacts = { onNavigate(SavedContacts) },
+                                onInviteFriends = { onNavigate(InviteFriends) },
+                                peopleSearchEnabled = systemConfig.peopleSearchEnabled,
+                                invitesEnabled = systemConfig.invitesEnabled
                             )
                         }
                         1 -> {
+                            GroupsTabContent(
+                                onOpenGroupChat = { gId, gName -> onNavigate(GroupChat(gId, gName)) },
+                                onCreateGroup = { onNavigate(GroupCreate) },
+                                onOpenJoinPreview = { tokenOrUrl -> onNavigate(GroupJoinPreview(tokenOrUrl)) }
+                            )
+                        }
+                        2 -> {
                             val myId = authedUser?.uid ?: ""
                             val savedContactsCount = remember(contacts, myId) {
                                 contacts.count {
@@ -716,12 +849,13 @@ fun MainScreen(
                             StatusTabContent(
                                 myUserId = myId,
                                 myName = authedUser?.displayName ?: "You",
-                                myAvatarSeed = authedUser?.avatarSeed ?: myId,
+                                myAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(myId, authedUser?.avatarSeed),
                                 myAvatarPhotoPath = authedUser?.avatarPhotoPath,
                                 contactAvatarPhotos = contactAvatarPhotos,
                                 savedContactsCount = savedContactsCount,
                                 statuses = statuses,
                                 canPostStatus = userModeration.canPostStatus,
+                                isFeatureEnabled = systemConfig.statusStoriesEnabled,
                                 openCreatorTrigger = openStatusCreatorTrigger,
                                 onCreateTextStatus = { text, bgHex ->
                                     val item = repository.createMyStatus(
@@ -775,17 +909,43 @@ fun MainScreen(
                                 }
                             )
                         }
-                        2 -> CallsTabContent(
+                        3 -> CallsTabContent(
                             calls = callRecords,
                             contactAvatarPhotos = contactAvatarPhotos,
+                            isFeatureEnabled = systemConfig.callsEnabled,
+                            isVideoCallsEnabled = systemConfig.callsEnabled && systemConfig.videoCallsEnabled,
                             onCallBack = { record, callType ->
                                 runWithCallPermissions(callType) {
-                                    callManager.startCall(record.contactId, record.contactName, record.contactAvatarSeed, callType)
-                                    if (callType == CallType.VIDEO) {
-                                        onNavigate(VideoCall(record.contactId, record.contactName))
+                                    if (callManager.startCall(record.contactId, record.contactName, record.contactAvatarSeed, callType)) {
+                                        if (callType == CallType.VIDEO) {
+                                            onNavigate(VideoCall(record.contactId, record.contactName))
+                                        } else {
+                                            onNavigate(AudioCall(record.contactId, record.contactName))
+                                        }
                                     } else {
-                                        onNavigate(AudioCall(record.contactId, record.contactName))
+                                        Toast.makeText(context, "End your active group call before starting a 1:1 call.", Toast.LENGTH_SHORT).show()
                                     }
+                                }
+                            },
+                            onGroupCallBack = { record, callType ->
+                                if (callManager.isCallActive()) {
+                                    Toast.makeText(context, "End your current 1:1 call before starting a group call.", Toast.LENGTH_SHORT).show()
+                                    return@CallsTabContent
+                                }
+                                val gId = record.groupId.orEmpty()
+                                if (gId.isNotBlank()) {
+                                    onNavigate(
+                                        com.connect.chat.GroupCallRoute(
+                                            callId = "",
+                                            groupId = gId,
+                                            groupName = record.contactName,
+                                            callType = if (callType == CallType.VIDEO) {
+                                                com.connect.chat.data.local.models.GroupCallType.VIDEO.name
+                                            } else {
+                                                com.connect.chat.data.local.models.GroupCallType.AUDIO.name
+                                            }
+                                        )
+                                    )
                                 }
                             },
                             onNewCall = {
@@ -811,15 +971,21 @@ fun MainScreen(
                                 }
                             }
                         )
-                        3 -> VaultTabContent(
-                            storageStats = storageStats,
-                            entitlements = verifiedEntitlements,
-                            subscriptionsMenuEnabled = systemConfig.subscriptionsMenuEnabled,
-                            onUpgradeToPro = { onNavigate(SubscriptionPlans) },
-                            onClearCache = { scope.launch { repository.clearDeviceData() } },
-                            onReseedSampleData = { scope.launch { repository.seedSampleData() } }
-                        )
-                        4 -> SettingsTabContent(
+                        4 -> {
+                            val storageStats by repository.getStorageStatsFlow().collectAsStateWithLifecycle(
+                                initialValue = StorageStats(0, 0, 0, 0L, 0L)
+                            )
+                            VaultTabContent(
+                                storageStats = storageStats,
+                                entitlements = verifiedEntitlements,
+                                subscriptionsMenuEnabled = systemConfig.subscriptionsMenuEnabled,
+                                isFeatureEnabled = systemConfig.vaultEnabled,
+                                onUpgradeToPro = { onNavigate(SubscriptionPlans) },
+                                onClearCache = { scope.launch { repository.clearDeviceData() } },
+                                onReseedSampleData = { scope.launch { repository.seedSampleData() } }
+                            )
+                        }
+                        5 -> SettingsTabContent(
                             firebaseStatus = firebaseStatus,
                             authState = authState,
                             appLockManager = appLockManager,
@@ -844,6 +1010,8 @@ fun MainScreen(
                             onOpenSubscriptionStatus = { onNavigate(SubscriptionStatus) },
                             onOpenBusinessAccount = { onNavigate(BusinessAccount) },
                             onOpenBusinessDiscovery = { onNavigate(BusinessDiscovery) },
+                            onOpenAppearanceSettings = { onNavigate(AppearanceSettings) },
+                            onOpenBotManager = { onNavigate(BotManager) },
                             onSignOut = {
                                 relayManager.onUserSignedOut()
                                 app.inviteManager.onUserSignedOut()
@@ -852,21 +1020,34 @@ fun MainScreen(
                                 app.adManager.onUserSignedOut()
                                 authManager.signOut()
                             },
+                            isDeletingAccount = isDeletingAccount,
                             onDeleteAccount = {
-                                authManager.deleteAccount(
-                                    onDeleteFirebaseData = { uid ->
-                                        relayManager.deleteCurrentUserFromFirebase(uid)
-                                    },
-                                    onClearLocalLock = {
-                                        appLockManager.clearLockData()
-                                        chatPreferences.clearAll()
-                                    },
-                                    onResult = { success, errorMsg ->
-                                        if (!success && !errorMsg.isNullOrBlank()) {
-                                            deleteAccountError = errorMsg
+                                if (!isDeletingAccount) {
+                                    isDeletingAccount = true
+                                    authManager.deleteAccount(
+                                        onDeleteFirebaseData = { uid ->
+                                            relayManager.deleteCurrentUserFromFirebase(uid)
+                                        },
+                                        onClearLocalLock = {
+                                            appLockManager.clearLockData()
+                                            chatPreferences.clearAll()
+                                        },
+                                        onResult = { success, errorMsg ->
+                                            isDeletingAccount = false
+                                            if (success) {
+                                                app.notificationManager.cancelAllNotifications()
+                                                ConnectBackgroundService.stop(context)
+                                                relayManager.onUserSignedOut()
+                                                app.inviteManager.onUserSignedOut()
+                                                app.entitlementService.onUserSignedOut()
+                                                app.playBillingManager.onUserSignedOut()
+                                                app.adManager.onUserSignedOut()
+                                            } else if (!errorMsg.isNullOrBlank()) {
+                                                deleteAccountError = errorMsg
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         )
                     }
@@ -886,32 +1067,78 @@ private fun ZeroTraceHudHeader(
     onOpenSearch: () -> Unit,
     onOpenProfile: () -> Unit
 ) {
-    val tokens = LocalZeroTraceTokens.current
+    val config = LocalThemeConfig.current
+    val colors = config.colors
+    val dims = config.dimensions
+    val effects = config.effects
+    val animations = config.animations
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isVisible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+
+    val wavePhaseState: State<Float>? = if (isVisible && animations.headerWaveAnimated && effects.ambientGlowAlpha > 0f) {
+        val transition = rememberInfiniteTransition(label = "headerWave")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animations.gradientCycleDurationMs.coerceAtLeast(4500), easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "headerWavePhase"
+        )
+    } else {
+        null
+    }
+
     val subtitle = when (selectedTabIndex) {
         0 -> "LOCAL SQLITE • EPHEMERAL RELAY"
-        1 -> "24H SAVED-CONTACTS STORIES"
-        2 -> "ENCRYPTED WEBRTC CALL LOGS"
-        3 -> "AES-256-GCM HARDWARE VAULT"
+        1 -> "GROUPS • ADMIN-MANAGED BOTS"
+        2 -> "24H SAVED-CONTACTS STORIES"
+        3 -> "ENCRYPTED WEBRTC CALL LOGS"
+        4 -> "AES-256-GCM HARDWARE VAULT"
         else -> "PRIVACY & SECURITY CONSOLE"
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        if (tokens.isDark) tokens.secondaryBg.copy(alpha = 0.96f) else tokens.surface.copy(alpha = 0.96f),
-                        if (tokens.isDark) tokens.mainBg.copy(alpha = 0.88f) else tokens.surface.copy(alpha = 0.88f)
+            .background(config.gradients.headerBrush)
+            .drawWithCache {
+                val waveEnabled = animations.headerWaveAnimated && effects.ambientGlowAlpha > 0f
+                val waveBrush = if (waveEnabled) {
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            colors.primaryAccent.copy(alpha = effects.ambientGlowAlpha * 0.55f),
+                            colors.headerHighlightAccent.copy(alpha = effects.ambientGlowAlpha * 0.45f),
+                            Color.Transparent
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(size.width * 0.72f, size.height)
                     )
-                )
-            )
+                } else {
+                    null
+                }
+                onDrawBehind {
+                    if (waveBrush != null) {
+                        val phase = wavePhaseState?.value ?: 0f
+                        val shift = sin(phase) * (size.width * 0.14f)
+                        translate(left = shift) {
+                            drawRect(
+                                brush = waveBrush,
+                                topLeft = Offset(-size.width * 0.2f, 0f),
+                                size = Size(size.width * 1.4f, size.height)
+                            )
+                        }
+                    }
+                }
+            }
             .statusBarsPadding()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = dims.headerHorizontalPadding, vertical = dims.headerVerticalPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ZeroTraceBrandMark(size = 38.dp)
@@ -924,7 +1151,7 @@ private fun ZeroTraceHudHeader(
                         fontSize = 20.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.4).sp,
-                        color = tokens.primaryText
+                        color = colors.primaryText
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Box(
@@ -936,9 +1163,9 @@ private fun ZeroTraceHudHeader(
                         contentAlignment = Alignment.Center
                     ) {
                         Surface(
-                            color = tokens.primaryAccent.copy(alpha = 0.14f),
+                            color = colors.primaryAccent.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(0.65.dp, tokens.primaryAccent.copy(alpha = 0.42f))
+                            border = BorderStroke(0.65.dp, colors.primaryAccent.copy(alpha = 0.42f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -947,7 +1174,7 @@ private fun ZeroTraceHudHeader(
                                 Icon(
                                     Icons.Default.Lock,
                                     contentDescription = null,
-                                    tint = tokens.primaryAccent,
+                                    tint = colors.primaryAccent,
                                     modifier = Modifier.size(10.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -955,7 +1182,7 @@ private fun ZeroTraceHudHeader(
                                     text = "Device-Only",
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = tokens.primaryAccent
+                                    color = colors.primaryAccent
                                 )
                             }
                         }
@@ -966,7 +1193,7 @@ private fun ZeroTraceHudHeader(
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.9.sp,
-                    color = tokens.secondaryText,
+                    color = colors.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -975,8 +1202,8 @@ private fun ZeroTraceHudHeader(
             if (selectedTabIndex != 0) {
                 Surface(
                     shape = RoundedCornerShape(13.dp),
-                    color = tokens.surface.copy(alpha = 0.92f),
-                    border = BorderStroke(0.75.dp, tokens.divider),
+                    color = colors.surfaceContainer.copy(alpha = 0.92f),
+                    border = BorderStroke(effects.cardBorderWidth, colors.outline),
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(13.dp))
@@ -987,7 +1214,7 @@ private fun ZeroTraceHudHeader(
                         Icon(
                             Icons.Default.Search,
                             contentDescription = "Global Search",
-                            tint = tokens.primaryText,
+                            tint = colors.primaryText,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1015,7 +1242,7 @@ private fun ZeroTraceHudHeader(
                 }
             }
         }
-        HorizontalDivider(color = tokens.divider.copy(alpha = 0.30f), thickness = 0.6.dp)
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.35f), thickness = 0.6.dp)
     }
 }
 
@@ -1054,6 +1281,7 @@ fun ChatsTabContent(
     contactPresence: Map<String, ContactPresence> = emptyMap(),
     contactAvatarPhotos: Map<String, String> = emptyMap(),
     incomingLiveDrafts: Map<String, LiveTextDraft> = emptyMap(),
+    listState: LazyListState = rememberLazyListState(),
     onSearchClick: () -> Unit = {},
     onOnlineContactClick: (Contact) -> Unit = {},
     onConversationClick: (Conversation) -> Unit,
@@ -1062,9 +1290,17 @@ fun ChatsTabContent(
     onSwipeMute: (Conversation) -> Unit = {},
     onStartConversation: () -> Unit = {},
     onFindPeople: () -> Unit = {},
-    onInviteFriends: () -> Unit = {}
+    onOpenSavedContacts: () -> Unit = {},
+    onInviteFriends: () -> Unit = {},
+    peopleSearchEnabled: Boolean = true,
+    invitesEnabled: Boolean = true
 ) {
-    val tokens = LocalZeroTraceTokens.current
+    val config = LocalThemeConfig.current
+    val colors = config.colors
+    val dims = config.dimensions
+    val shapes = config.shapes
+    val effects = config.effects
+    val animations = config.animations
     var activeFilter by rememberSaveable { mutableStateOf(ChatListFilter.ALL) }
 
     val archivedCount = remember(conversations) { conversations.count { it.isArchived } }
@@ -1081,70 +1317,103 @@ fun ChatsTabContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = dims.listBottomContentPadding)
     ) {
         // Modern Search Bar
-        item(key = "chats_search_bar") {
+        item(key = "chats_search_bar", contentType = "chats_search_bar") {
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = tokens.surface.copy(alpha = 0.90f),
-                border = BorderStroke(0.85.dp, tokens.divider.copy(alpha = 0.9f)),
+                shape = shapes.cardShape,
+                color = colors.surfaceContainer.copy(alpha = colors.cardAlpha),
+                border = BorderStroke(effects.cardBorderWidth, config.gradients.cardBorderBrush),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .padding(horizontal = dims.cardHorizontalMargin, vertical = 4.dp)
+                    .clip(shapes.cardShape)
                     .clickable(role = Role.Button, onClick = onSearchClick)
                     .semantics { contentDescription = "Search conversations, contacts, and messages" }
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                        .heightIn(min = dims.searchBarMinHeight)
+                        .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         Icons.Default.Search,
                         contentDescription = null,
-                        tint = tokens.primaryAccent,
+                        tint = colors.primaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Search chats, @usernames, or messages...",
-                        fontSize = 13.5.sp,
-                        color = tokens.secondaryText,
+                        text = "Search chats or messages...",
+                        fontSize = 13.sp,
+                        color = colors.secondaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = tokens.primaryAccent.copy(alpha = 0.14f),
+                        color = colors.elevatedSurface.copy(alpha = 0.9f),
+                        border = BorderStroke(0.75.dp, colors.outline),
                         modifier = Modifier
                             .heightIn(min = 32.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button, onClick = onFindPeople)
-                            .semantics { contentDescription = "Find people on ZeroTrace" }
+                            .clickable(role = Role.Button, onClick = onOpenSavedContacts)
+                            .semantics { contentDescription = "Open Saved Contacts" }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                Icons.Default.PersonSearch,
+                                Icons.Default.People,
                                 contentDescription = null,
-                                tint = tokens.primaryAccent,
+                                tint = colors.primaryText,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Find",
+                                text = "Contacts",
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.primaryAccent
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primaryText
                             )
+                        }
+                    }
+                    if (peopleSearchEnabled) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.primaryAccent.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button, onClick = onFindPeople)
+                                .semantics { contentDescription = "Find people on ZeroTrace" }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.PersonSearch,
+                                    contentDescription = null,
+                                    tint = colors.primaryAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Find",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.primaryAccent
+                                )
+                            }
                         }
                     }
                 }
@@ -1153,21 +1422,21 @@ fun ChatsTabContent(
 
         // Real-time Online Contacts Rail — ONLY rendered when real presence data confirms contacts are online
         if (onlineContacts.isNotEmpty()) {
-            item(key = "online_contacts_strip") {
-                Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+            item(key = "online_contacts_strip", contentType = "online_contacts_strip") {
+                Column(modifier = Modifier.padding(top = dims.sectionHeaderSpacing + 2.dp, bottom = 4.dp)) {
                     ZeroTraceSectionTag(
                         label = "Active Now",
                         trailing = "${onlineContacts.size} online",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
+                            .padding(horizontal = dims.cardHorizontalMargin)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(dims.sectionHeaderSpacing))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        contentPadding = PaddingValues(horizontal = dims.cardHorizontalMargin),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(onlineContacts, key = { "online_${it.id}" }) { contact ->
+                        items(onlineContacts, key = { "online_${it.id}" }, contentType = { "online_contact" }) { contact ->
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
@@ -1189,7 +1458,7 @@ fun ChatsTabContent(
                                     text = contact.name.substringBefore(" "),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = tokens.primaryText,
+                                    color = colors.primaryText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1201,21 +1470,38 @@ fun ChatsTabContent(
         }
 
         if (savedContactsWithoutConversation.isNotEmpty()) {
-            item(key = "saved_contacts_strip") {
-                Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                    ZeroTraceSectionTag(
-                        label = "Saved Contacts",
-                        trailing = "${savedContactsWithoutConversation.size}",
+            item(key = "saved_contacts_strip", contentType = "saved_contacts_strip") {
+                Column(modifier = Modifier.padding(top = dims.sectionHeaderSpacing + 2.dp, bottom = 4.dp)) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
+                            .padding(horizontal = dims.cardHorizontalMargin),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        ZeroTraceSectionTag(
+                            label = "Saved Contacts",
+                            trailing = "${savedContactsWithoutConversation.size}",
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "All contacts",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primaryAccent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = onOpenSavedContacts)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(dims.sectionHeaderSpacing))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        contentPadding = PaddingValues(horizontal = dims.cardHorizontalMargin),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(savedContactsWithoutConversation, key = { "saved_quick_${it.id}" }) { contact ->
+                        items(savedContactsWithoutConversation, key = { "saved_quick_${it.id}" }, contentType = { "saved_contact" }) { contact ->
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
@@ -1236,7 +1522,7 @@ fun ChatsTabContent(
                                     text = contact.name.substringBefore(" "),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = tokens.primaryText,
+                                    color = colors.primaryText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1248,22 +1534,24 @@ fun ChatsTabContent(
         }
 
         if (conversations.isEmpty()) {
-            item(key = "empty_chats") {
+            item(key = "empty_chats", contentType = "empty_chats") {
                 EmptyChatsState(
                     onStartConversation = onStartConversation,
                     onFindPeople = onFindPeople,
                     onInviteFriends = onInviteFriends,
+                    peopleSearchEnabled = peopleSearchEnabled,
+                    invitesEnabled = invitesEnabled,
                     modifier = Modifier.padding(top = 16.dp)
                 )
             }
         } else {
             // Segmented Filter Rail
-            item(key = "chats_filter_rail") {
+            item(key = "chats_filter_rail", contentType = "chats_filter_rail") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = dims.cardHorizontalMargin, vertical = dims.sectionHeaderSpacing + 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val filters = listOf(
@@ -1275,16 +1563,28 @@ fun ChatsTabContent(
                     filters.forEach { (filter, badge) ->
                         if (filter != ChatListFilter.ARCHIVED || archivedCount > 0) {
                             val isFilterSelected = activeFilter == filter
+                            val chipBg by animateColorAsState(
+                                targetValue = if (isFilterSelected) colors.primaryAccent else colors.surfaceContainer.copy(alpha = 0.78f),
+                                animationSpec = tween(animations.filterTransitionMs),
+                                label = "filterBg_${filter.name}"
+                            )
+                            val chipText by animateColorAsState(
+                                targetValue = if (isFilterSelected) colors.onAccent else colors.secondaryText,
+                                animationSpec = tween(animations.filterTransitionMs),
+                                label = "filterText_${filter.name}"
+                            )
+                            val chipBorder by animateColorAsState(
+                                targetValue = if (isFilterSelected) colors.primaryAccent else colors.outline,
+                                animationSpec = tween(animations.filterTransitionMs),
+                                label = "filterBorder_${filter.name}"
+                            )
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isFilterSelected) tokens.primaryAccent else tokens.surface.copy(alpha = 0.72f),
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (isFilterSelected) tokens.primaryAccent else tokens.divider
-                                ),
+                                shape = shapes.chipShape,
+                                color = chipBg,
+                                border = BorderStroke(effects.cardBorderWidth, chipBorder),
                                 modifier = Modifier
-                                    .heightIn(min = 34.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .heightIn(min = dims.filterChipMinHeight)
+                                    .clip(shapes.chipShape)
                                     .clickable(role = Role.Tab) { activeFilter = filter }
                                     .semantics { selected = isFilterSelected }
                             ) {
@@ -1296,7 +1596,7 @@ fun ChatsTabContent(
                                         text = if (badge != null) "${filter.label} ($badge)" else filter.label,
                                         fontSize = 12.sp,
                                         fontWeight = if (isFilterSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isFilterSelected) tokens.onAccent else tokens.secondaryText
+                                        color = chipText
                                     )
                                 }
                             }
@@ -1306,12 +1606,12 @@ fun ChatsTabContent(
             }
 
             if (displayedConversations.isEmpty()) {
-                item(key = "filtered_empty") {
+                item(key = "filtered_empty", contentType = "filtered_empty") {
                     GlassCard(
-                        shape = ZeroTraceRadius.cardShape,
+                        shape = shapes.cardShape,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = dims.cardHorizontalMargin, vertical = 12.dp)
                     ) {
                         Column(
                             modifier = Modifier
@@ -1323,33 +1623,79 @@ fun ChatsTabContent(
                                 text = "No ${activeFilter.label.lowercase()} conversations",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = tokens.primaryText
+                                color = colors.primaryText
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = "Switch filters above to view all local chats.",
                                 fontSize = 12.sp,
-                                color = tokens.secondaryText
+                                color = colors.secondaryText
                             )
                         }
                     }
                 }
             } else {
-                items(displayedConversations, key = { it.id }) { conv ->
+                itemsIndexed(
+                    items = displayedConversations,
+                    key = { _, conv -> conv.id },
+                    contentType = { _, conv -> if (conv.isLocked) "conversation_locked" else "conversation_row" }
+                ) { index, conv ->
                     val realOnline = contactPresence[conv.contactId]?.isOnline ?: false
-                    SwipeableConversationRow(
-                        conv = conv,
-                        isOnline = realOnline,
-                        avatarPhotoPath = contactAvatarPhotos[conv.contactId],
-                        liveDraft = incomingLiveDrafts[conv.contactId],
-                        onClick = { onConversationClick(conv) },
-                        onLongClick = { onConversationLongClick(conv) },
-                        onSwipePin = { onSwipePin(conv) },
-                        onSwipeMute = { onSwipeMute(conv) }
-                    )
+                    StaggeredChatEntrance(
+                        itemKey = conv.id,
+                        index = index,
+                        animations = animations
+                    ) {
+                        SwipeableConversationRow(
+                            conv = conv,
+                            isOnline = realOnline,
+                            avatarPhotoPath = contactAvatarPhotos[conv.contactId],
+                            liveDraft = incomingLiveDrafts[conv.contactId],
+                            onClick = { onConversationClick(conv) },
+                            onLongClick = { onConversationLongClick(conv) },
+                            onSwipePin = { onSwipePin(conv) },
+                            onSwipeMute = { onSwipeMute(conv) }
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StaggeredChatEntrance(
+    itemKey: String,
+    index: Int,
+    animations: ThemeAnimations,
+    content: @Composable () -> Unit
+) {
+    if (!animations.chatEntranceAnimated || animations.chatEntranceDurationMs <= 0 || index > animations.maxStaggerItems) {
+        content()
+        return
+    }
+    var hasAnimated by rememberSaveable(itemKey) { mutableStateOf(false) }
+    val progress = remember(itemKey) { Animatable(if (hasAnimated) 1f else 0f) }
+
+    LaunchedEffect(itemKey) {
+        if (!hasAnimated) {
+            val delayMs = animations.entranceDelayForIndex(index)
+            if (delayMs > 0) delay(delayMs.toLong())
+            progress.animateTo(1f, animationSpec = tween(animations.chatEntranceDurationMs, easing = FastOutSlowInEasing))
+            hasAnimated = true
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+
+    Box(
+        modifier = Modifier.graphicsLayer {
+            val p = progress.value
+            alpha = p
+            translationY = (1f - p) * 18f
+        }
+    ) {
+        content()
     }
 }
 
@@ -1365,7 +1711,11 @@ private fun SwipeableConversationRow(
     onSwipePin: () -> Unit,
     onSwipeMute: () -> Unit
 ) {
-    val tokens = LocalZeroTraceTokens.current
+    val config = LocalThemeConfig.current
+    val colors = config.colors
+    val dims = config.dimensions
+    val shapes = config.shapes
+    val effects = config.effects
     val dismissState = rememberSwipeToDismissBoxState()
 
     LaunchedEffect(dismissState.currentValue) {
@@ -1386,17 +1736,23 @@ private fun SwipeableConversationRow(
         state = dismissState,
         backgroundContent = {
             val direction = dismissState.dismissDirection
-            val bgColor = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> tokens.primaryAccent.copy(alpha = 0.20f)
-                SwipeToDismissBoxValue.EndToStart -> tokens.warning.copy(alpha = 0.20f)
+            val bgBrush = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> config.gradients.swipePinBrush
+                SwipeToDismissBoxValue.EndToStart -> config.gradients.swipeMuteBrush
+                SwipeToDismissBoxValue.Settled -> Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+            }
+            val borderColor = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> colors.primaryAccent.copy(alpha = 0.48f)
+                SwipeToDismissBoxValue.EndToStart -> colors.warning.copy(alpha = 0.48f)
                 SwipeToDismissBoxValue.Settled -> Color.Transparent
             }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 5.dp)
-                    .clip(RoundedCornerShape(ZeroTraceRadius.lg))
-                    .background(bgColor)
+                    .padding(horizontal = dims.cardHorizontalMargin, vertical = dims.cardVerticalSpacing)
+                    .clip(shapes.cardShape)
+                    .background(bgBrush)
+                    .border(effects.cardBorderWidth, borderColor, shapes.cardShape)
                     .padding(horizontal = 20.dp),
                 contentAlignment = when (direction) {
                     SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
@@ -1405,18 +1761,18 @@ private fun SwipeableConversationRow(
             ) {
                 if (direction == SwipeToDismissBoxValue.StartToEnd) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.PushPin, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PushPin, contentDescription = null, tint = colors.primaryAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (conv.isPinned) "Unpin" else "Pin", color = tokens.primaryAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(if (conv.isPinned) "Unpin" else "Pin", color = colors.primaryAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 } else if (direction == SwipeToDismissBoxValue.EndToStart) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (conv.isMuted) "Unmute" else "Mute", color = tokens.warning, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(if (conv.isMuted) "Unmute" else "Mute", color = colors.warning, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
                             if (conv.isMuted) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                             contentDescription = null,
-                            tint = tokens.warning,
+                            tint = colors.warning,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1435,6 +1791,10 @@ private fun SwipeableConversationRow(
     }
 }
 
+private val rowTimeFormatLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("hh:mm a", Locale.getDefault())
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ConversationRowItem(
@@ -1445,19 +1805,40 @@ fun ConversationRowItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit = {}
 ) {
-    val tokens = LocalZeroTraceTokens.current
-    val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
-    val formattedTime = timeFormatter.format(Date(conv.lastMessageTimestamp))
+    val config = LocalThemeConfig.current
+    val colors = config.colors
+    val dims = config.dimensions
+    val shapes = config.shapes
+    val animations = config.animations
+
+    val formattedTime = remember(conv.lastMessageTimestamp) {
+        rowTimeFormatLocal.get()!!.format(Date(conv.lastMessageTimestamp))
+    }
     val hasUnread = conv.unreadCount > 0
 
+    val badgeScaleState: State<Float>? = if (hasUnread && animations.unreadBadgeAnimated && animations.badgePulseDurationMs > 0) {
+        val transition = rememberInfiniteTransition(label = "unreadBadge_${conv.id}")
+        transition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animations.badgePulseDurationMs, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "unreadScale"
+        )
+    } else {
+        null
+    }
+
     GlassCard(
-        shape = RoundedCornerShape(ZeroTraceRadius.lg),
+        shape = shapes.cardShape,
         elevated = hasUnread,
         selected = hasUnread,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.5.dp)
-            .clip(RoundedCornerShape(ZeroTraceRadius.lg))
+            .padding(horizontal = dims.cardHorizontalMargin, vertical = dims.cardVerticalSpacing)
+            .clip(shapes.cardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -1466,7 +1847,12 @@ fun ConversationRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (conv.isPinned) 0.dp else 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                .padding(
+                    start = if (conv.isPinned) 0.dp else dims.cardInnerPaddingHorizontal,
+                    end = 10.dp,
+                    top = dims.chatRowPaddingTopBottom,
+                    bottom = dims.chatRowPaddingTopBottom
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (conv.isPinned) {
@@ -1476,14 +1862,14 @@ fun ConversationRowItem(
                         .width(3.dp)
                         .height(34.dp)
                         .clip(CircleShape)
-                        .background(tokens.primaryAccent)
+                        .background(colors.primaryAccent)
                 )
             }
 
             AvatarView(
                 name = conv.contactName,
                 seed = conv.contactId,
-                size = 52.dp,
+                size = dims.chatAvatarSize,
                 isOnline = isOnline,
                 photoPath = avatarPhotoPath,
                 accentRing = hasUnread
@@ -1497,7 +1883,7 @@ fun ConversationRowItem(
                         text = conv.contactName,
                         fontSize = 15.5.sp,
                         fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold,
-                        color = tokens.primaryText,
+                        color = colors.primaryText,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1505,10 +1891,10 @@ fun ConversationRowItem(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = formattedTime,
-                        style = ZeroTraceNumericStyle,
+                        style = config.typography.numericStyle,
                         fontSize = 11.5.sp,
                         fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.Medium,
-                        color = if (hasUnread) tokens.primaryAccent else tokens.secondaryText
+                        color = if (hasUnread) colors.primaryAccent else colors.secondaryText
                     )
                 }
 
@@ -1516,29 +1902,29 @@ fun ConversationRowItem(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!conv.isLocked && liveDraft != null) {
-                        Icon(Icons.Default.Bolt, contentDescription = "Live", tint = tokens.primaryAccent, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Bolt, contentDescription = "Live", tint = colors.primaryAccent, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                     } else if (!conv.isLocked) {
                         when (conv.lastMessageStatus) {
                             MessageStatus.SENDING -> {
-                                Icon(Icons.Default.Schedule, contentDescription = "Sending", tint = tokens.secondaryText, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Default.Schedule, contentDescription = "Sending", tint = colors.secondaryText, modifier = Modifier.size(13.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             MessageStatus.SENT -> {
-                                Icon(Icons.Default.Done, contentDescription = "Sent", tint = tokens.secondaryText, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Done, contentDescription = "Sent", tint = colors.secondaryText, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             MessageStatus.DELIVERED -> {
-                                Icon(Icons.Default.DoneAll, contentDescription = "Delivered", tint = tokens.secondaryText, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.DoneAll, contentDescription = "Delivered", tint = colors.secondaryText, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             MessageStatus.READ -> {
-                                Icon(Icons.Default.DoneAll, contentDescription = "Read", tint = tokens.secondaryAccent, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.DoneAll, contentDescription = "Read", tint = colors.secondaryAccent, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                         }
                     } else {
-                        Icon(Icons.Default.Lock, contentDescription = "Locked", tint = tokens.warning, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Lock, contentDescription = "Locked", tint = colors.warning, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                     }
 
@@ -1550,9 +1936,9 @@ fun ConversationRowItem(
                         },
                         fontSize = 13.5.sp,
                         color = when {
-                            !conv.isLocked && liveDraft != null -> tokens.primaryAccent
-                            hasUnread -> tokens.primaryText.copy(alpha = 0.92f)
-                            else -> tokens.secondaryText
+                            !conv.isLocked && liveDraft != null -> colors.primaryAccent
+                            hasUnread -> colors.primaryText.copy(alpha = 0.92f)
+                            else -> colors.secondaryText
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1564,7 +1950,7 @@ fun ConversationRowItem(
                         Icon(
                             Icons.AutoMirrored.Filled.VolumeOff,
                             contentDescription = "Muted",
-                            tint = tokens.secondaryText,
+                            tint = colors.secondaryText,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -1574,7 +1960,7 @@ fun ConversationRowItem(
                         Icon(
                             Icons.Default.PushPin,
                             contentDescription = "Pinned",
-                            tint = tokens.primaryAccent,
+                            tint = colors.primaryAccent,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -1583,19 +1969,24 @@ fun ConversationRowItem(
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
+                                .graphicsLayer {
+                                    val s = badgeScaleState?.value ?: 1f
+                                    scaleX = s
+                                    scaleY = s
+                                }
                                 .defaultMinSize(minWidth = 21.dp)
                                 .height(21.dp)
                                 .clip(RoundedCornerShape(10.5.dp))
-                                .background(tokens.primaryAccent)
+                                .background(colors.primaryAccent)
                                 .padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = if (conv.unreadCount > 99) "99+" else conv.unreadCount.toString(),
-                                style = ZeroTraceNumericStyle,
+                                style = config.typography.numericStyle,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = tokens.onAccent
+                                color = colors.onAccent
                             )
                         }
                     }
@@ -1611,7 +2002,7 @@ fun ConversationRowItem(
                         Icon(
                             Icons.Default.MoreVert,
                             contentDescription = "Chat Options",
-                            tint = tokens.secondaryText,
+                            tint = colors.secondaryText,
                             modifier = Modifier.size(18.dp)
                         )
                     }

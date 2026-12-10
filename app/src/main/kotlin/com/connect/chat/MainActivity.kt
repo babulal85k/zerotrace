@@ -86,16 +86,13 @@ class MainActivity : ComponentActivity() {
     }
 
     setContent {
-      val prefs = ConnectApp.instance.chatPreferences
-      val themeMode by prefs.themeMode.collectAsStateWithLifecycle()
-      val accentColor by prefs.accentColor.collectAsStateWithLifecycle()
-      val fontScale by prefs.fontScale.collectAsStateWithLifecycle()
-      val wallpaper by prefs.chatWallpaper.collectAsStateWithLifecycle()
-      val reduceAnimations by prefs.reduceAnimations.collectAsStateWithLifecycle()
+      val app = ConnectApp.instance
+      val themeConfig by app.themeManager.themeConfig.collectAsStateWithLifecycle()
+      val wallpaper by app.chatPreferences.chatWallpaper.collectAsStateWithLifecycle()
       val isInPipMode by isInPipModeFlow.collectAsStateWithLifecycle()
 
       val systemDark = isSystemInDarkTheme()
-      val useDark = when (themeMode) {
+      val useDark = when (themeConfig.customization.themeMode) {
         ThemeModeOption.DARK -> true
         ThemeModeOption.LIGHT -> false
         ThemeModeOption.SYSTEM -> systemDark
@@ -114,12 +111,9 @@ class MainActivity : ComponentActivity() {
       }
 
       ConnectTheme(
+        themeConfig = themeConfig,
         darkTheme = useDark,
-        themeMode = themeMode,
-        accentOption = accentColor,
-        fontScaleOption = fontScale,
-        wallpaperOption = wallpaper,
-        reduceAnimationsPref = reduceAnimations
+        wallpaperOption = wallpaper
       ) {
         Surface(
           modifier = Modifier.fillMaxSize(),
@@ -132,6 +126,18 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    val reduced = runCatching {
+      android.provider.Settings.Global.getFloat(
+        contentResolver,
+        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f
+      ) == 0f
+    }.getOrDefault(false)
+    ConnectApp.instance.themeManager.updateSystemReducedMotion(reduced)
   }
 
   override fun onNewIntent(intent: Intent) {

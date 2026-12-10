@@ -39,12 +39,18 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.firebase.IncomingCallEvent
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
+import com.connect.chat.data.local.models.GroupCallType
+import com.connect.chat.data.local.models.SystemFeature
 import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.admin.SuperAdminScreen
 import com.connect.chat.ui.auth.AuthScreen
+import com.connect.chat.ui.bots.BotConfigScreen
+import com.connect.chat.ui.bots.BotCreateScreen
+import com.connect.chat.ui.bots.BotManagerScreen
 import com.connect.chat.ui.business.BusinessAccountScreen
 import com.connect.chat.ui.business.BusinessDiscoveryScreen
 import com.connect.chat.ui.call.AudioCallScreen
@@ -52,11 +58,19 @@ import com.connect.chat.ui.call.CallPipView
 import com.connect.chat.ui.call.FloatingCallBubble
 import com.connect.chat.ui.call.VideoCallScreen
 import com.connect.chat.ui.chat.ChatDetailScreen
+import com.connect.chat.ui.groupcall.FloatingGroupCallPill
+import com.connect.chat.ui.groupcall.GroupCallScreenRoute
+import com.connect.chat.ui.groups.CreateGroupScreen
+import com.connect.chat.ui.groups.GroupChatScreen
+import com.connect.chat.ui.groups.GroupDetailsScreen
+import com.connect.chat.ui.groups.GroupJoinPreviewScreen
 import com.connect.chat.ui.common.AccountSuspendedScreen
 import com.connect.chat.ui.common.AppLockGateScreen
 import com.connect.chat.ui.common.IncomingCallDialog
+import com.connect.chat.ui.common.IncomingGroupCallDialog
 import com.connect.chat.ui.common.MaintenanceModeScreen
 import com.connect.chat.ui.common.PermissionUtils
+import com.connect.chat.ui.contacts.SavedContactsScreen
 import com.connect.chat.ui.invite.InviteFriendsScreen
 import com.connect.chat.ui.invite.InviteQrScannerScreen
 import com.connect.chat.ui.invite.InviteQrScreen
@@ -68,6 +82,7 @@ import com.connect.chat.ui.privacy.DevicePrivacyInfoScreen
 import com.connect.chat.ui.privacy.EncryptionInfoScreen
 import com.connect.chat.ui.profile.ProfileScreen
 import com.connect.chat.ui.search.GlobalSearchScreen
+import com.connect.chat.ui.settings.AppearanceSettingsScreen
 import com.connect.chat.ui.settings.BlockedContactsScreen
 import com.connect.chat.ui.settings.StorageManagementScreen
 import com.connect.chat.ui.subscription.ProSubscriptionGateScreen
@@ -75,6 +90,7 @@ import com.connect.chat.ui.subscription.ProUpgradeSheet
 import com.connect.chat.ui.subscription.SubscriptionPlansScreen
 import com.connect.chat.ui.subscription.SubscriptionStatusScreen
 import com.connect.chat.ui.theme.LocalReduceMotion
+import com.connect.chat.ui.theme.LocalThemeAnimations
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import kotlinx.coroutines.launch
 
@@ -92,6 +108,8 @@ fun MainNavigation(
   val localVideoTrack by app.callManager.localVideoTrackFlow.collectAsStateWithLifecycle()
   val contactAvatarPhotos by app.firebaseRelay.contactAvatarPhotos.collectAsStateWithLifecycle()
   val incomingCallEvent by app.firebaseRelay.incomingCall.collectAsStateWithLifecycle()
+  val incomingGroupCallEvent by app.firebaseRelay.incomingGroupCall.collectAsStateWithLifecycle()
+  val groupCallState by app.groupCallManager.uiState.collectAsStateWithLifecycle()
   val pendingNavTarget by app.pendingNavTarget.collectAsStateWithLifecycle()
   val userSubscription by app.firebaseRelay.currentUserSubscription.collectAsStateWithLifecycle()
   val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
@@ -135,6 +153,16 @@ fun MainNavigation(
       }
 
       if (systemConfig.maintenanceMode) {
+        LaunchedEffect(Unit) {
+          app.firebaseRelay.dismissIncomingCall()
+          app.notificationManager.dismissIncomingCallAlert()
+          if (app.callManager.currentCall.value != null &&
+            app.callManager.currentCall.value?.callState != CallState.ENDED
+          ) {
+            app.callManager.endCall()
+          }
+          ConnectBackgroundService.stop(context)
+        }
         MaintenanceModeScreen(
           config = systemConfig,
           onRefresh = { app.firebaseRelay.refreshCurrentUserControlState() },
@@ -170,9 +198,15 @@ fun MainNavigation(
       }
 
       if (systemConfig.requireProForApp && !verifiedEntitlements.isPaidEntitled() && !userSubscription.isProActive()) {
+        val publicHandle = PublicIdentityUtils.resolvePublicHandle(
+          phoneOrHandle = currentAuth.email ?: currentAuth.phoneNumber,
+          email = currentAuth.email,
+          phoneNumber = currentAuth.phoneNumber,
+          internalUid = currentAuth.uid
+        )
         ProSubscriptionGateScreen(
-          userDisplayName = currentAuth.displayName,
-          userEmailOrHandle = currentAuth.email ?: currentAuth.phoneNumber ?: currentAuth.uid,
+          userDisplayName = PublicIdentityUtils.resolvePublicDisplayName(currentAuth.displayName, internalUid = currentAuth.uid),
+          userEmailOrHandle = publicHandle,
           subscription = userSubscription,
           onSignOut = {
             app.firebaseRelay.onUserSignedOut()
@@ -204,11 +238,32 @@ fun MainNavigation(
         }
       }
 
-      val hasLiveCall = activeCall != null && activeCall?.callState != CallState.ENDED
+      val hasLiveCall = (activeCall != null && activeCall?.callState != CallState.ENDED) || groupCallState.hasActiveCall
+      LaunchedEffect(systemConfig.callsEnabled, systemConfig.videoCallsEnabled, activeCall?.callId, activeCall?.callType, groupCallState.hasActiveCall) {
+        val current = activeCall
+        if (current != null && current.callState != CallState.ENDED) {
+          val blockedByCalls = !app.firebaseRelay.isFeatureEnabled(SystemFeature.CALLS)
+          val blockedByVideo = current.callType == CallType.VIDEO && !app.firebaseRelay.isFeatureEnabled(SystemFeature.VIDEO_CALLS)
+          if (blockedByCalls || blockedByVideo) {
+            app.callManager.endCall()
+            Toast.makeText(
+              context,
+              if (blockedByVideo && !blockedByCalls) "Video calling disabled by administrator." else "Calling disabled by administrator.",
+              Toast.LENGTH_SHORT
+            ).show()
+          }
+        }
+        if (groupCallState.hasActiveCall && !app.firebaseRelay.isFeatureEnabled(SystemFeature.CALLS)) {
+          app.groupCallManager.leaveCall()
+          Toast.makeText(context, "Calling disabled by administrator.", Toast.LENGTH_SHORT).show()
+        }
+      }
       if (isAppLocked && !isInPipMode && !hasLiveCall) {
         val navTarget = pendingNavTarget
         if (navTarget !is NotificationNavTarget.AnswerIncomingCall &&
-          navTarget !is NotificationNavTarget.OpenActiveCall
+          navTarget !is NotificationNavTarget.OpenActiveCall &&
+          navTarget !is NotificationNavTarget.AnswerGroupCall &&
+          navTarget !is NotificationNavTarget.OpenGroupCall
         ) {
           AppLockGateScreen(
             appLockManager = app.appLockManager,
@@ -237,6 +292,14 @@ fun MainNavigation(
       }
 
       fun acceptCallWithPermissions(call: IncomingCallEvent) {
+        if (app.groupCallManager.uiState.value.hasActiveCall || app.groupCallManager.uiState.value.isJoining) {
+          Toast.makeText(context, "End your active group call before answering a 1:1 call.", Toast.LENGTH_SHORT).show()
+          return
+        }
+        if (!app.callManager.acceptIncomingCall(call.callId, call.callerId, call.callerName, call.callType)) {
+          Toast.makeText(context, "Unable to answer 1:1 call right now.", Toast.LENGTH_SHORT).show()
+          return
+        }
         app.notificationManager.dismissIncomingCallAlert()
         scope.launch {
           app.repository.ensureIncomingCallerContact(
@@ -246,7 +309,6 @@ fun MainNavigation(
             markSaved = true
           )
         }
-        app.callManager.acceptIncomingCall(call.callId, call.callerId, call.callerName, call.callType)
         if (call.callType == CallType.VIDEO) {
           backStack.add(VideoCall(call.callerId, call.callerName))
         } else {
@@ -255,9 +317,17 @@ fun MainNavigation(
       }
 
       fun launchOutboundCall(contact: Contact, callType: CallType) {
+        if (app.groupCallManager.uiState.value.hasActiveCall || app.groupCallManager.uiState.value.isJoining) {
+          Toast.makeText(context, "End your active group call before starting a 1:1 call.", Toast.LENGTH_SHORT).show()
+          return
+        }
         scope.launch {
           app.repository.startOrGetConversation(contact.copy(isSaved = true))
-          app.callManager.startCall(contact.id, contact.name, contact.id, callType)
+          val seed = PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed)
+          if (!app.callManager.startCall(contact.id, contact.name, seed, callType)) {
+            Toast.makeText(context, "End your active group call before starting a 1:1 call.", Toast.LENGTH_SHORT).show()
+            return@launch
+          }
           if (callType == CallType.VIDEO) {
             backStack.add(VideoCall(contact.id, contact.name))
           } else {
@@ -300,6 +370,9 @@ fun MainNavigation(
           is NotificationNavTarget.OpenChat -> {
             backStack.add(ChatDetail(target.conversationId, target.contactId, target.contactName))
           }
+          is NotificationNavTarget.OpenGroupChat -> {
+            backStack.add(GroupChat(target.groupId, target.groupName))
+          }
           is NotificationNavTarget.AnswerIncomingCall -> {
             val call = IncomingCallEvent(
               callId = target.callId,
@@ -308,21 +381,29 @@ fun MainNavigation(
               callType = target.callType,
               callerHandle = target.callerHandle
             )
-            val granted = if (call.callType == CallType.VIDEO) {
-              PermissionUtils.hasVideoCallPermissions(context)
+            if (!app.firebaseRelay.isFeatureEnabled(SystemFeature.CALLS) ||
+              (call.callType == CallType.VIDEO && !app.firebaseRelay.isFeatureEnabled(SystemFeature.VIDEO_CALLS))
+            ) {
+              app.notificationManager.dismissIncomingCallAlert()
+              app.callManager.declineIncomingCall(call.callId)
+              Toast.makeText(context, "Calling is currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
             } else {
-              PermissionUtils.hasMicPermission(context)
-            }
-            if (granted) {
-              acceptCallWithPermissions(call)
-            } else {
-              pendingIncomingAccept = call
-              val perms = if (call.callType == CallType.VIDEO) {
-                PermissionUtils.videoCallPermissions()
+              val granted = if (call.callType == CallType.VIDEO) {
+                PermissionUtils.hasVideoCallPermissions(context)
               } else {
-                PermissionUtils.audioCallPermissions()
+                PermissionUtils.hasMicPermission(context)
               }
-              incomingCallPermLauncher.launch(perms)
+              if (granted) {
+                acceptCallWithPermissions(call)
+              } else {
+                pendingIncomingAccept = call
+                val perms = if (call.callType == CallType.VIDEO) {
+                  PermissionUtils.videoCallPermissions()
+                } else {
+                  PermissionUtils.audioCallPermissions()
+                }
+                incomingCallPermLauncher.launch(perms)
+              }
             }
           }
           is NotificationNavTarget.OpenActiveCall -> {
@@ -333,6 +414,37 @@ fun MainNavigation(
             }
             if (backStack.lastOrNull() != dest) {
               backStack.removeAll { it is AudioCall || it is VideoCall }
+              backStack.add(dest)
+            }
+          }
+          is NotificationNavTarget.AnswerGroupCall -> {
+            app.notificationManager.dismissIncomingGroupCallAlert()
+            if (!app.firebaseRelay.isFeatureEnabled(SystemFeature.CALLS)) {
+              scope.launch { app.groupCallManager.declineIncomingCall(target.callId) }
+              Toast.makeText(context, "Calling is currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+            } else if (app.callManager.isCallActive()) {
+              Toast.makeText(context, "End your current 1:1 call before joining a group call.", Toast.LENGTH_SHORT).show()
+            } else {
+              backStack.removeAll { it is GroupCallRoute }
+              backStack.add(
+                GroupCallRoute(
+                  callId = target.callId,
+                  groupId = target.groupId,
+                  groupName = target.groupName,
+                  callType = target.callType.name
+                )
+              )
+            }
+          }
+          is NotificationNavTarget.OpenGroupCall -> {
+            val dest = GroupCallRoute(
+              callId = target.callId,
+              groupId = target.groupId,
+              groupName = target.groupName,
+              callType = target.callType.name
+            )
+            if (backStack.lastOrNull() != dest) {
+              backStack.removeAll { it is GroupCallRoute }
               backStack.add(dest)
             }
           }
@@ -367,7 +479,10 @@ fun MainNavigation(
         )
       }
 
-      incomingCallEvent?.let { call ->
+      incomingCallEvent?.takeIf {
+        app.firebaseRelay.isFeatureEnabled(SystemFeature.CALLS) &&
+          (it.callType != CallType.VIDEO || app.firebaseRelay.isFeatureEnabled(SystemFeature.VIDEO_CALLS))
+      }?.let { call ->
         IncomingCallDialog(
           callEvent = call,
           onAccept = {
@@ -395,8 +510,42 @@ fun MainNavigation(
         )
       }
 
-      val enterMs = if (reduceMotion) 0 else 280
-      val exitMs = if (reduceMotion) 0 else 190
+      if (incomingCallEvent == null) {
+        incomingGroupCallEvent?.takeIf {
+          app.firebaseRelay.isFeatureEnabled(SystemFeature.CALLS) &&
+            (it.callType != GroupCallType.VIDEO || app.firebaseRelay.isFeatureEnabled(SystemFeature.VIDEO_CALLS)) &&
+            !groupCallState.hasActiveCall
+        }?.let { signal ->
+          IncomingGroupCallDialog(
+            signal = signal,
+            onAccept = {
+              if (app.callManager.isCallActive()) {
+                Toast.makeText(context, "End your current 1:1 call before joining a group call.", Toast.LENGTH_SHORT).show()
+                return@IncomingGroupCallDialog
+              }
+              app.notificationManager.dismissIncomingGroupCallAlert()
+              backStack.removeAll { it is GroupCallRoute }
+              backStack.add(
+                GroupCallRoute(
+                  callId = signal.callId,
+                  groupId = signal.groupId,
+                  groupName = signal.groupName,
+                  callType = signal.callType.name
+                )
+              )
+            },
+            onDecline = {
+              app.notificationManager.dismissIncomingGroupCallAlert()
+              scope.launch { app.groupCallManager.declineIncomingCall(signal.callId) }
+            }
+          )
+        }
+      }
+
+      val themeAnimations = LocalThemeAnimations.current
+      val navAnimEnabled = !reduceMotion && themeAnimations.navigationTransitionAnimated
+      val enterMs = if (!navAnimEnabled) 0 else themeAnimations.navigationTransitionMs
+      val exitMs = if (!navAnimEnabled) 0 else themeAnimations.navigationExitTransitionMs
       val m3Emphasized = remember { CubicBezierEasing(0.2f, 0f, 0f, 1f) }
       val currentCallSnapshot = activeCall?.takeIf { it.callState != CallState.ENDED }
 
@@ -462,40 +611,54 @@ fun MainNavigation(
                 )
               }
               entry<VideoCall> { key ->
-                VideoCallScreen(
-                  contactId = key.contactId,
-                  contactName = key.contactName,
-                  onCallEnded = {
-                    if (backStack.lastOrNull() is VideoCall) {
-                      backStack.removeLastOrNull()
-                    }
-                  },
-                  onMinimize = {
-                    if (backStack.lastOrNull() is VideoCall) {
-                      backStack.removeLastOrNull()
-                    }
-                  },
-                  onEnterPip = onEnterCallPip,
-                  isInPipMode = isInPipMode
-                )
+                if (!systemConfig.callsEnabled || !systemConfig.videoCallsEnabled) {
+                  LaunchedEffect(Unit) {
+                    Toast.makeText(context, "Video calling is currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+                    if (backStack.lastOrNull() is VideoCall) backStack.removeLastOrNull()
+                  }
+                } else {
+                  VideoCallScreen(
+                    contactId = key.contactId,
+                    contactName = key.contactName,
+                    onCallEnded = {
+                      if (backStack.lastOrNull() is VideoCall) {
+                        backStack.removeLastOrNull()
+                      }
+                    },
+                    onMinimize = {
+                      if (backStack.lastOrNull() is VideoCall) {
+                        backStack.removeLastOrNull()
+                      }
+                    },
+                    onEnterPip = onEnterCallPip,
+                    isInPipMode = isInPipMode
+                  )
+                }
               }
               entry<AudioCall> { key ->
-                AudioCallScreen(
-                  contactId = key.contactId,
-                  contactName = key.contactName,
-                  onCallEnded = {
-                    if (backStack.lastOrNull() is AudioCall) {
-                      backStack.removeLastOrNull()
-                    }
-                  },
-                  onMinimize = {
-                    if (backStack.lastOrNull() is AudioCall) {
-                      backStack.removeLastOrNull()
-                    }
-                  },
-                  onEnterPip = onEnterCallPip,
-                  isInPipMode = isInPipMode
-                )
+                if (!systemConfig.callsEnabled) {
+                  LaunchedEffect(Unit) {
+                    Toast.makeText(context, "Calling is currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+                    if (backStack.lastOrNull() is AudioCall) backStack.removeLastOrNull()
+                  }
+                } else {
+                  AudioCallScreen(
+                    contactId = key.contactId,
+                    contactName = key.contactName,
+                    onCallEnded = {
+                      if (backStack.lastOrNull() is AudioCall) {
+                        backStack.removeLastOrNull()
+                      }
+                    },
+                    onMinimize = {
+                      if (backStack.lastOrNull() is AudioCall) {
+                        backStack.removeLastOrNull()
+                      }
+                    },
+                    onEnterPip = onEnterCallPip,
+                    isInPipMode = isInPipMode
+                  )
+                }
               }
             entry<DevicePrivacyInfo> {
               DevicePrivacyInfoScreen(
@@ -515,8 +678,10 @@ fun MainNavigation(
                   backStack.add(ChatDetail(convId, contactId, contactName))
                 },
                 onStartCall = { contact, callType ->
-                  if (!userModeration.canMakeCalls) {
-                    Toast.makeText(context, "Calling is restricted on your account by an administrator.", Toast.LENGTH_LONG).show()
+                  if (!userModeration.canMakeCalls || !systemConfig.callsEnabled ||
+                    (callType == CallType.VIDEO && !systemConfig.videoCallsEnabled)
+                  ) {
+                    Toast.makeText(context, "This call option is currently disabled.", Toast.LENGTH_LONG).show()
                   } else {
                     val granted = if (callType == CallType.VIDEO) {
                       PermissionUtils.hasVideoCallPermissions(context)
@@ -543,7 +708,7 @@ fun MainNavigation(
                 onBackClick = { backStack.removeLastOrNull() },
                 onOpenPrivacyInfo = { backStack.add(DevicePrivacyInfo) },
                 onOpenSettings = {
-                  requestedMainTab = 4
+                  requestedMainTab = 5
                   backStack.removeLastOrNull()
                 },
                 onOpenInviteFriends = { backStack.add(InviteFriends) }
@@ -554,42 +719,89 @@ fun MainNavigation(
                 onBackClick = { backStack.removeLastOrNull() }
               )
             }
+            entry<SavedContacts> {
+              SavedContactsScreen(
+                onBackClick = { backStack.removeLastOrNull() },
+                onOpenChat = { convId, contactId, contactName ->
+                  backStack.add(ChatDetail(convId, contactId, contactName))
+                },
+                onStartAudioCall = { contact ->
+                  backStack.removeAll { it is AudioCall || it is VideoCall }
+                  backStack.add(AudioCall(contact.id, contact.name))
+                },
+                onStartVideoCall = { contact ->
+                  backStack.removeAll { it is AudioCall || it is VideoCall }
+                  backStack.add(VideoCall(contact.id, contact.name))
+                },
+                onOpenInviteFriends = { backStack.add(InviteFriends) }
+              )
+            }
             entry<StorageManagement> {
               StorageManagementScreen(
                 onBackClick = { backStack.removeLastOrNull() }
               )
             }
-            entry<InviteFriends> {
-              InviteFriendsScreen(
-                onBackClick = { backStack.removeLastOrNull() },
-                onOpenQr = { inviteId -> backStack.add(InviteQr(inviteId)) },
-                onOpenStatus = { backStack.add(InviteStatusRoute) },
-                onOpenQrScanner = { backStack.add(InviteQrScanner) },
-                onPreviewInviteInput = { raw -> manualInvitePreviewInput = raw }
-              )
-            }
-            entry<InviteQr> { key ->
-              InviteQrScreen(
-                inviteId = key.inviteId,
+            entry<AppearanceSettings> {
+              AppearanceSettingsScreen(
                 onBackClick = { backStack.removeLastOrNull() }
               )
             }
+            entry<InviteFriends> {
+              if (!systemConfig.invitesEnabled) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Invites & referrals are currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+                  if (backStack.lastOrNull() is InviteFriends) backStack.removeLastOrNull()
+                }
+              } else {
+                InviteFriendsScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onOpenQr = { inviteId -> backStack.add(InviteQr(inviteId)) },
+                  onOpenStatus = { backStack.add(InviteStatusRoute) },
+                  onOpenQrScanner = { backStack.add(InviteQrScanner) },
+                  onPreviewInviteInput = { raw -> manualInvitePreviewInput = raw }
+                )
+              }
+            }
+            entry<InviteQr> { key ->
+              if (!systemConfig.invitesEnabled) {
+                LaunchedEffect(Unit) {
+                  if (backStack.lastOrNull() is InviteQr) backStack.removeLastOrNull()
+                }
+              } else {
+                InviteQrScreen(
+                  inviteId = key.inviteId,
+                  onBackClick = { backStack.removeLastOrNull() }
+                )
+              }
+            }
             entry<InviteStatusRoute> {
-              InviteStatusScreen(
-                onBackClick = { backStack.removeLastOrNull() },
-                onOpenQr = { inviteId -> backStack.add(InviteQr(inviteId)) }
-              )
+              if (!systemConfig.invitesEnabled) {
+                LaunchedEffect(Unit) {
+                  if (backStack.lastOrNull() is InviteStatusRoute) backStack.removeLastOrNull()
+                }
+              } else {
+                InviteStatusScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onOpenQr = { inviteId -> backStack.add(InviteQr(inviteId)) }
+                )
+              }
             }
             entry<InviteQrScanner> {
-              InviteQrScannerScreen(
-                onBackClick = { backStack.removeLastOrNull() },
-                onInviteScanned = { payload ->
-                  if (backStack.lastOrNull() is InviteQrScanner) {
-                    backStack.removeLastOrNull()
-                  }
-                  manualInvitePreviewInput = payload
+              if (!systemConfig.invitesEnabled) {
+                LaunchedEffect(Unit) {
+                  if (backStack.lastOrNull() is InviteQrScanner) backStack.removeLastOrNull()
                 }
-              )
+              } else {
+                InviteQrScannerScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onInviteScanned = { payload ->
+                    if (backStack.lastOrNull() is InviteQrScanner) {
+                      backStack.removeLastOrNull()
+                    }
+                    manualInvitePreviewInput = payload
+                  }
+                )
+              }
             }
             entry<SubscriptionPlans> {
               if (!systemConfig.subscriptionsMenuEnabled) {
@@ -619,23 +831,189 @@ fun MainNavigation(
               }
             }
             entry<BusinessAccount> {
-              BusinessAccountScreen(
-                onBackClick = { backStack.removeLastOrNull() },
-                onOpenPlans = { backStack.add(SubscriptionPlans) }
-              )
+              if (!systemConfig.businessFeaturesEnabled) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Business features are currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+                  if (backStack.lastOrNull() is BusinessAccount) backStack.removeLastOrNull()
+                }
+              } else {
+                BusinessAccountScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onOpenPlans = { backStack.add(SubscriptionPlans) }
+                )
+              }
             }
             entry<BusinessDiscovery> {
-              BusinessDiscoveryScreen(
-                onBackClick = { backStack.removeLastOrNull() }
+              if (!systemConfig.businessFeaturesEnabled) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Business directory is currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+                  if (backStack.lastOrNull() is BusinessDiscovery) backStack.removeLastOrNull()
+                }
+              } else {
+                BusinessDiscoveryScreen(
+                  onBackClick = { backStack.removeLastOrNull() }
+                )
+              }
+            }
+            entry<GroupChat> { key ->
+              GroupChatScreen(
+                groupId = key.groupId,
+                initialGroupName = key.groupName,
+                onBackClick = { backStack.removeLastOrNull() },
+                onOpenDetails = { gId -> backStack.add(GroupDetails(gId)) },
+                onStartGroupCall = { gId, gName, cType ->
+                  if (app.callManager.isCallActive()) {
+                    Toast.makeText(context, "End your current 1:1 call before starting a group call.", Toast.LENGTH_SHORT).show()
+                  } else {
+                    backStack.removeAll { it is GroupCallRoute }
+                    backStack.add(GroupCallRoute(callId = "", groupId = gId, groupName = gName, callType = cType.name))
+                  }
+                },
+                onJoinGroupCall = { cId, gId, gName, cType ->
+                  if (app.callManager.isCallActive()) {
+                    Toast.makeText(context, "End your current 1:1 call before joining a group call.", Toast.LENGTH_SHORT).show()
+                  } else {
+                    backStack.removeAll { it is GroupCallRoute }
+                    backStack.add(GroupCallRoute(callId = cId, groupId = gId, groupName = gName, callType = cType.name))
+                  }
+                }
               )
+            }
+            entry<GroupCreate> {
+              CreateGroupScreen(
+                onBackClick = { backStack.removeLastOrNull() },
+                onGroupCreated = { groupId, groupName ->
+                  if (backStack.lastOrNull() is GroupCreate) {
+                    backStack.removeLastOrNull()
+                  }
+                  backStack.add(GroupChat(groupId, groupName))
+                }
+              )
+            }
+            entry<GroupDetails> { key ->
+              GroupDetailsScreen(
+                groupId = key.groupId,
+                onBackClick = { backStack.removeLastOrNull() },
+                onGroupRemoved = {
+                  backStack.removeAll { it is GroupDetails || (it is GroupChat && it.groupId == key.groupId) }
+                },
+                onOpenBotConfig = { botId -> backStack.add(BotConfig(botId)) },
+                onStartGroupCall = { gId, gName, cType ->
+                  if (app.callManager.isCallActive()) {
+                    Toast.makeText(context, "End your current 1:1 call before starting a group call.", Toast.LENGTH_SHORT).show()
+                  } else {
+                    backStack.removeAll { it is GroupCallRoute }
+                    backStack.add(GroupCallRoute(callId = "", groupId = gId, groupName = gName, callType = cType.name))
+                  }
+                },
+                onJoinGroupCall = { cId, gId, gName, cType ->
+                  if (app.callManager.isCallActive()) {
+                    Toast.makeText(context, "End your current 1:1 call before joining a group call.", Toast.LENGTH_SHORT).show()
+                  } else {
+                    backStack.removeAll { it is GroupCallRoute }
+                    backStack.add(GroupCallRoute(callId = cId, groupId = gId, groupName = gName, callType = cType.name))
+                  }
+                }
+              )
+            }
+            entry<GroupCallRoute> { key ->
+              if (!systemConfig.callsEnabled) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Calling is currently disabled by the administrator.", Toast.LENGTH_SHORT).show()
+                  if (backStack.lastOrNull() is GroupCallRoute) backStack.removeLastOrNull()
+                }
+              } else if (app.callManager.isCallActive() && !groupCallState.hasActiveCall) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "End your current 1:1 call before starting or joining a group call.", Toast.LENGTH_SHORT).show()
+                  if (backStack.lastOrNull() is GroupCallRoute) backStack.removeLastOrNull()
+                }
+              } else {
+                val parsedType = if (key.callType == GroupCallType.VIDEO.name) GroupCallType.VIDEO else GroupCallType.AUDIO
+                GroupCallScreenRoute(
+                  callId = key.callId,
+                  groupId = key.groupId,
+                  groupName = key.groupName,
+                  callType = parsedType,
+                  onExitCallScreen = {
+                    if (backStack.lastOrNull() is GroupCallRoute) {
+                      backStack.removeLastOrNull()
+                    }
+                  },
+                  onOpenGroupChat = { gId, gName ->
+                    backStack.add(GroupChat(gId, gName))
+                  }
+                )
+              }
+            }
+            entry<GroupJoinPreview> { key ->
+              GroupJoinPreviewScreen(
+                tokenOrUrl = key.tokenOrUrl,
+                onBackClick = { backStack.removeLastOrNull() },
+                onJoinedGroup = { groupId, groupName ->
+                  if (backStack.lastOrNull() is GroupJoinPreview) {
+                    backStack.removeLastOrNull()
+                  }
+                  backStack.add(GroupChat(groupId, groupName))
+                }
+              )
+            }
+            entry<BotManager> {
+              if (!currentAuth.isBotAdmin) {
+                LaunchedEffect(Unit) {
+                  Toast.makeText(context, "Bot Admin privileges required.", Toast.LENGTH_SHORT).show()
+                  if (backStack.lastOrNull() is BotManager) backStack.removeLastOrNull()
+                }
+              } else {
+                BotManagerScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onCreateBot = { backStack.add(BotCreate) },
+                  onOpenBotConfig = { botId -> backStack.add(BotConfig(botId)) }
+                )
+              }
+            }
+            entry<BotCreate> {
+              if (!currentAuth.isBotAdmin) {
+                LaunchedEffect(Unit) {
+                  if (backStack.lastOrNull() is BotCreate) backStack.removeLastOrNull()
+                }
+              } else {
+                BotCreateScreen(
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onBotCreated = { botId ->
+                    if (backStack.lastOrNull() is BotCreate) {
+                      backStack.removeLastOrNull()
+                    }
+                    backStack.add(BotConfig(botId))
+                  }
+                )
+              }
+            }
+            entry<BotConfig> { key ->
+              if (!currentAuth.isBotAdmin) {
+                LaunchedEffect(Unit) {
+                  if (backStack.lastOrNull() is BotConfig) backStack.removeLastOrNull()
+                }
+              } else {
+                BotConfigScreen(
+                  botId = key.botId,
+                  onBackClick = { backStack.removeLastOrNull() },
+                  onBotDeleted = {
+                    if (backStack.lastOrNull() is BotConfig) backStack.removeLastOrNull()
+                  }
+                )
+              }
             }
           },
         )
 
-        val activeInvitePreviewRaw = manualInvitePreviewInput
-          ?: pendingDeepLinkInvite?.let { parsed ->
-            parsed.token.ifBlank { parsed.referralCode }
-          }
+        val activeInvitePreviewRaw = if (systemConfig.invitesEnabled) {
+          manualInvitePreviewInput
+            ?: pendingDeepLinkInvite?.let { parsed ->
+              parsed.token.ifBlank { parsed.referralCode }
+            }
+        } else {
+          null
+        }
 
         if (!activeInvitePreviewRaw.isNullOrBlank()) {
           InviteRedeemPreviewSheet(
@@ -654,7 +1032,7 @@ fun MainNavigation(
               }
             }
           )
-        } else if (showPostRegistrationReferralPrompt) {
+        } else if (showPostRegistrationReferralPrompt && systemConfig.invitesEnabled) {
           ReferralCodeEntryDialog(
             title = "Have a Referral or Invite Code?",
             subtitle = "Welcome to ZeroTrace! If someone invited you, enter their referral code (ZT-XXXX-XXXX) or invite link to connect privately, or skip.",
@@ -690,6 +1068,26 @@ fun MainNavigation(
             onToggleMute = { app.callManager.toggleMute() },
             onEndCall = { app.callManager.endCall() }
           )
+        } else if (groupCallState.hasActiveCall && topRoute !is GroupCallRoute) {
+          val activeCallInfo = groupCallState.callInfo
+          if (activeCallInfo != null) {
+            FloatingGroupCallPill(
+              state = groupCallState,
+              onExpand = {
+                backStack.removeAll { it is GroupCallRoute }
+                backStack.add(
+                  GroupCallRoute(
+                    callId = activeCallInfo.callId,
+                    groupId = activeCallInfo.groupId,
+                    groupName = activeCallInfo.groupName,
+                    callType = activeCallInfo.callType.name
+                  )
+                )
+              },
+              onToggleMute = { scope.launch { app.groupCallManager.toggleMute() } },
+              onLeave = { scope.launch { app.groupCallManager.leaveCall() } }
+            )
+          }
         }
       }
     }

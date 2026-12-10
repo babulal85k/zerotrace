@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.invite.InviteQrUtils
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.InvitationRecord
 import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.ui.components.QrCodeView
@@ -104,7 +105,11 @@ fun InviteQrScreen(
         isLoading = true
         val found = repository.getInvitationById(inviteId)
         record = found ?: authed?.let {
-            inviteManager.getOrCreatePrimaryInvite(it.uid, it.displayName, it.avatarSeed)
+            inviteManager.getOrCreatePrimaryInvite(
+                it.uid,
+                PublicIdentityUtils.resolvePublicDisplayName(it.displayName, internalUid = it.uid),
+                PublicIdentityUtils.opaqueAvatarSeed(it.uid, it.avatarSeed)
+            )
         }
         isLoading = false
     }

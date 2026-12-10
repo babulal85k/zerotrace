@@ -17,9 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -741,6 +746,119 @@ internal fun formatAdminTimestamp(timestamp: Long): String {
 internal fun formatFullDate(timestamp: Long): String {
     if (timestamp <= 0L) return "—"
     return SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(timestamp))
+}
+
+@Composable
+fun SuperAdminKillSwitchBar(
+    isAppDisabled: Boolean,
+    isBusy: Boolean,
+    disabledMessage: String,
+    onToggleAppDisabled: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    updatedAt: Long = 0L
+) {
+    val accent = if (isAppDisabled) AdminRed else AdminEmerald
+    val containerColor = if (isAppDisabled) AdminRed.copy(alpha = 0.14f) else AdminCardBg
+    val borderColor = if (isAppDisabled) AdminRed.copy(alpha = 0.7f) else AdminBorder
+    val statusTitle = if (isAppDisabled) "APP DISABLED FOR ALL" else "APP ACTIVE"
+    val subtitle = if (isAppDisabled) {
+        disabledMessage.ifBlank { "All non-admin users are currently blocked." }
+    } else {
+        "One tap immediately blocks chats, calls, Vault & relays for all users"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isAppDisabled) Icons.Default.Block else Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = accent.copy(alpha = 0.2f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = statusTitle,
+                            color = accent,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
+                    if (updatedAt > 0L) {
+                        Text(
+                            text = formatAdminTimestamp(updatedAt),
+                            color = AdminTextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    color = AdminTextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Button(
+                enabled = !isBusy,
+                onClick = { onToggleAppDisabled(!isAppDisabled) },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isAppDisabled) AdminEmerald else AdminRed,
+                    contentColor = if (isAppDisabled) AdminBgTop else Color.White
+                ),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PowerSettingsNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = if (isAppDisabled) "Re-enable App" else "Disable App",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
 }
 
 internal fun formatInr(amount: Double): String {

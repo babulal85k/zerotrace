@@ -143,6 +143,10 @@ test("getPlatformControlData aggregates users, invites, reports, config, and act
   assert.equal(out.inviteSummary.expired, 1);
   assert.equal(out.reports.length, 1);
   assert.equal(out.systemConfig.announcementText, "Welcome");
+  assert.equal(out.systemConfig.messagingEnabled, true);
+  assert.equal(out.systemConfig.vaultEnabled, true);
+  assert.equal(out.systemConfig.smartRepliesEnabled, true);
+  assert.equal(out.systemConfig.businessFeaturesEnabled, true);
 });
 
 test("adminUpdateUserModeration, adminUpdateAbuseReport, adminUpdateSystemConfig, and adminRevokeInviteToken enforce super_admin and mutate RTDB", async () => {
@@ -180,11 +184,38 @@ test("adminUpdateUserModeration, adminUpdateAbuseReport, adminUpdateSystemConfig
     firestore,
     rtdb,
     actor: superAdmin,
-    config: { maintenanceMode: true, maintenanceMessage: "Upgrading", announcementText: "Alert", announcementLevel: "CRITICAL", requireProForApp: true },
+    config: {
+      maintenanceMode: true,
+      maintenanceMessage: "Upgrading",
+      announcementText: "Alert",
+      announcementLevel: "CRITICAL",
+      requireProForApp: true,
+      vaultEnabled: false,
+      smartRepliesEnabled: false,
+    },
     now,
   });
   assert.equal(sysOut.systemConfig.maintenanceMode, true);
   assert.equal(sysOut.systemConfig.announcementLevel, "CRITICAL");
+  assert.equal(sysOut.systemConfig.vaultEnabled, false);
+  assert.equal(sysOut.systemConfig.smartRepliesEnabled, false);
+  assert.equal(sysOut.systemConfig.messagingEnabled, true);
+
+  // Partial update preserves existing disabled feature flags while toggling another
+  const partialSysOut = await adminUpdateSystemConfig({
+    firestore,
+    rtdb,
+    actor: superAdmin,
+    config: {
+      smartRepliesEnabled: true,
+      callsEnabled: false,
+    },
+    now: now + 1000,
+  });
+  assert.equal(partialSysOut.systemConfig.maintenanceMode, true);
+  assert.equal(partialSysOut.systemConfig.vaultEnabled, false);
+  assert.equal(partialSysOut.systemConfig.smartRepliesEnabled, true);
+  assert.equal(partialSysOut.systemConfig.callsEnabled, false);
 
   const invOut = await adminRevokeInviteToken({ firestore, rtdb, actor: superAdmin, tokenHash: "tok1", reason: "Abuse", now });
   assert.equal(invOut.revoked, true);

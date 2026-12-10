@@ -43,13 +43,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Lock
+import com.connect.chat.ui.common.FeatureDisabledPlaceholder
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -123,10 +124,11 @@ import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.components.ZeroTraceStatusChip
 import kotlinx.coroutines.delay
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.blueGlow
+import com.connect.chat.ui.theme.themeGlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -148,11 +150,24 @@ fun VaultTabContent(
     storageStats: StorageStats,
     entitlements: VerifiedEntitlements = VerifiedEntitlements(),
     subscriptionsMenuEnabled: Boolean = true,
+    isFeatureEnabled: Boolean = true,
     onUpgradeToPro: () -> Unit = {},
     onClearCache: () -> Unit,
     onReseedSampleData: () -> Unit
 ) {
+    if (!isFeatureEnabled) {
+        FeatureDisabledPlaceholder(
+            title = "Encrypted Vault Disabled",
+            message = "Vault access has been temporarily disabled by the administrator. Your encrypted files remain safely stored on this device.",
+            icon = Icons.Default.Lock
+        )
+        return
+    }
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
+    val shapes = themeConfig.shapes
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
     val app = ConnectApp.instance
     val repository = app.repository
@@ -419,16 +434,24 @@ fun VaultTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(
+            start = dims.screenHorizontalPadding,
+            end = dims.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dims.listBottomContentPadding
+        ),
+        verticalArrangement = Arrangement.spacedBy(dims.sectionGap)
     ) {
         // Bento Hero Vault Security Card
         item(key = "vault_hero") {
             GlassCard(
-                shape = ZeroTraceRadius.elevatedCardShape,
+                shape = shapes.elevatedCardShape,
                 elevated = true,
                 selected = true,
-                modifier = Modifier.blueGlow(tokens.primaryAccent, alpha = 0.14f)
+                modifier = Modifier.themeGlow(
+                    color = themeConfig.colors.glowColor,
+                    alpha = (effects.componentGlowAlpha * 0.6f).coerceIn(0f, 0.22f)
+                )
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -671,7 +694,7 @@ fun VaultTabContent(
         }
 
         if (filteredVaultFiles.isEmpty() && filteredChatMedia.isEmpty()) {
-            item(key = "vault_empty") {
+            item(key = "vault_empty", contentType = "vault_empty") {
                 GlassCard(shape = ZeroTraceRadius.cardShape) {
                     Column(
                         modifier = Modifier
@@ -712,13 +735,13 @@ fun VaultTabContent(
         }
 
         if (filteredVaultFiles.isNotEmpty()) {
-            item(key = "hdr_encrypted") {
+            item(key = "hdr_encrypted", contentType = "section_header") {
                 ZeroTraceSectionTag(
                     label = "AES-256-GCM Encrypted Files",
                     trailing = "${filteredVaultFiles.size}"
                 )
             }
-            items(filteredVaultFiles, key = { "vf_${it.id}" }) { item ->
+            items(filteredVaultFiles, key = { "vf_${it.id}" }, contentType = { "vault_encrypted_file" }) { item ->
                 VaultEncryptedFileCard(
                     item = item,
                     formattedDate = dateFormatter.format(Date(item.createdAt)),
@@ -747,7 +770,7 @@ fun VaultTabContent(
         }
 
         if (filteredChatMedia.isNotEmpty()) {
-            item(key = "hdr_chat_media") {
+            item(key = "hdr_chat_media", contentType = "section_header") {
                 ZeroTraceSectionTag(
                     label = "Device-Local Chat Media",
                     trailing = "${filteredChatMedia.size}"
@@ -755,7 +778,7 @@ fun VaultTabContent(
             }
 
             if (visualGalleryChunks.isNotEmpty()) {
-                items(visualGalleryChunks, key = { chunk -> "vg_${chunk.first().id}" }) { pair ->
+                items(visualGalleryChunks, key = { chunk -> "vg_${chunk.first().id}" }, contentType = { "vault_gallery_row" }) { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -786,7 +809,7 @@ fun VaultTabContent(
                     }
                 }
             } else {
-                items(filteredChatMedia, key = { "cm_${it.id}" }) { msg ->
+                items(filteredChatMedia, key = { "cm_${it.id}" }, contentType = { "vault_chat_media_card" }) { msg ->
                     ChatMediaVaultCard(
                         message = msg,
                         formattedDate = dateFormatter.format(Date(msg.timestamp)),
@@ -873,6 +896,10 @@ private fun VaultLockGate(
     onUnlocked: () -> Unit
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
+    val shapes = themeConfig.shapes
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
     val scope = rememberCoroutineScope()
     val lockoutState by appLockManager.lockoutState.collectAsStateWithLifecycle()
@@ -933,14 +960,22 @@ private fun VaultLockGate(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(dims.screenHorizontalPadding + 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true, selected = true) {
+        GlassCard(
+            shape = shapes.elevatedCardShape,
+            elevated = true,
+            selected = true,
+            modifier = Modifier.themeGlow(
+                color = themeConfig.colors.glowColor,
+                alpha = (effects.componentGlowAlpha * 0.6f).coerceIn(0f, 0.22f)
+            )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(22.dp),
+                    .padding(dims.cardInnerPaddingHorizontal + 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
@@ -1176,8 +1211,12 @@ private fun ChatMediaGalleryTile(
 ) {
     val tokens = LocalZeroTraceTokens.current
     val isVideo = message.type == MessageType.VIDEO
-    val thumb by produceState<Bitmap?>(initialValue = null, key1 = message.mediaLocalPath) {
-        value = LocalMediaManager.loadPreviewBitmap(context, message.mediaLocalPath, isVideo = isVideo)
+    val cachedThumb = remember(message.mediaLocalPath, isVideo) {
+        LocalMediaManager.getCachedPreviewBitmap(message.mediaLocalPath, isVideo = isVideo, maxDimension = 420)
+    }
+    val thumb by produceState<Bitmap?>(initialValue = cachedThumb, key1 = message.mediaLocalPath, key2 = isVideo) {
+        value = LocalMediaManager.getCachedPreviewBitmap(message.mediaLocalPath, isVideo = isVideo, maxDimension = 420)
+            ?: LocalMediaManager.loadPreviewBitmap(context, message.mediaLocalPath, isVideo = isVideo, maxDimension = 420)
     }
 
     Surface(
@@ -1342,6 +1381,10 @@ private fun DecryptedVaultPreviewDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
+    val shapes = themeConfig.shapes
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
 
     Dialog(
@@ -1480,6 +1523,10 @@ private fun ChatMediaQuickPreviewDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
+    val shapes = themeConfig.shapes
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
 
     Dialog(

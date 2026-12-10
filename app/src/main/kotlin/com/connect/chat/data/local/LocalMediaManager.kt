@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import android.webkit.MimeTypeMap
 import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
@@ -73,6 +74,41 @@ object LocalMediaManager {
     private const val TARGET_VIDEO_BYTES = 2_400_000L
     private const val TARGET_IMAGE_BYTES = 280_000L
 
+    private val previewCacheMaxKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L)
+        .toInt()
+        .coerceIn(4 * 1024, 24 * 1024)
+
+    private val previewBitmapCache = object : LruCache<String, Bitmap>(previewCacheMaxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    private fun previewCacheKey(pathOrUri: String, isVideo: Boolean, maxDimension: Int): String =
+        "$pathOrUri|$isVideo|$maxDimension"
+
+    fun getCachedPreviewBitmap(
+        pathOrUri: String?,
+        isVideo: Boolean,
+        maxDimension: Int = 900
+    ): Bitmap? {
+        if (pathOrUri.isNullOrBlank()) return null
+        val cached = previewBitmapCache.get(previewCacheKey(pathOrUri, isVideo, maxDimension))
+        return cached?.takeIf { !it.isRecycled }
+    }
+
+    fun evictPreviewCache(pathOrUri: String? = null) {
+        if (pathOrUri.isNullOrBlank()) {
+            previewBitmapCache.evictAll()
+        } else {
+            val prefix = "$pathOrUri|"
+            previewBitmapCache.snapshot().keys.forEach { key ->
+                if (key.startsWith(prefix)) {
+                    previewBitmapCache.remove(key)
+                }
+            }
+        }
+    }
+
     fun mediaDir(context: Context): File {
         val dir = File(context.filesDir, "connect_media")
         if (!dir.exists()) {
@@ -82,6 +118,7 @@ object LocalMediaManager {
     }
 
     fun clearAllLocalMedia(context: Context) {
+        previewBitmapCache.evictAll()
         runCatching {
             val dir = File(context.filesDir, "connect_media")
             if (dir.exists()) {
@@ -643,11 +680,15 @@ object LocalMediaManager {
     suspend fun loadPreviewBitmap(
         context: Context,
         pathOrUri: String?,
-        isVideo: Boolean
+        isVideo: Boolean,
+        maxDimension: Int = 900
     ): Bitmap? = withContext(Dispatchers.IO) {
         if (pathOrUri.isNullOrBlank()) return@withContext null
+        val cacheKey = previewCacheKey(pathOrUri, isVideo, maxDimension)
+        previewBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+
         try {
-            if (isVideo) {
+            val decoded: Bitmap? = if (isVideo) {
                 val retriever = MediaMetadataRetriever()
                 try {
                     if (pathOrUri.startsWith("content://")) {
@@ -668,7 +709,7 @@ object LocalMediaManager {
                     context.contentResolver.openInputStream(pathOrUri.toUri())?.use {
                         BitmapFactory.decodeStream(it, null, opts)
                     }
-                    val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, 900, 900)
+                    val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, maxDimension, maxDimension)
                     val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
                     context.contentResolver.openInputStream(pathOrUri.toUri())?.use {
                         BitmapFactory.decodeStream(it, null, decOpts)
@@ -677,11 +718,15 @@ object LocalMediaManager {
                     val file = File(pathOrUri)
                     if (!file.exists()) return@withContext null
                     BitmapFactory.decodeFile(file.absolutePath, opts)
-                    val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, 900, 900)
+                    val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, maxDimension, maxDimension)
                     val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
                     BitmapFactory.decodeFile(file.absolutePath, decOpts)
                 }
             }
+            if (decoded != null && !decoded.isRecycled) {
+                previewBitmapCache.put(cacheKey, decoded)
+            }
+            decoded
         } catch (e: Exception) {
             Log.w(TAG, "Preview bitmap load warning: ${e.message}")
             null
@@ -716,6 +761,119 @@ object LocalMediaManager {
             Log.w(TAG, "Failed to open file with system viewer: ${e.message}")
             false
         }
+    }
+
+    fun isShareableChatMediaPath(context: Context, pathOrUri: String?): Boolean {
+        if (pathOrUri.isNullOrBlank()) return false
+        if (pathOrUri.startsWith("content://")) {
+            val uriStr = pathOrUri.lowercase()
+            return !uriStr.contains("zerotrace_vault") && !uriStr.contains("vault_preview")
+        }
+        return try {
+            val target = File(pathOrUri)
+            if (!target.exists() || !target.isFile || target.length() <= 0L) return false
+            val canonicalTarget = target.canonicalPath
+            val vaultEncryptedDir = File(context.filesDir, "zerotrace_vault_encrypted").canonicalPath
+            val vaultPreviewDir = File(context.cacheDir, "vault_preview").canonicalPath
+            if (canonicalTarget.startsWith(vaultEncryptedDir) || canonicalTarget.startsWith(vaultPreviewDir)) {
+                return false
+            }
+            val chatMediaDir = mediaDir(context).canonicalPath
+            canonicalTarget.startsWith(chatMediaDir)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun resolveShareableMediaUri(context: Context, pathOrUri: String?): Uri? {
+        if (!isShareableChatMediaPath(context, pathOrUri)) return null
+        val path = pathOrUri!!
+        return runCatching {
+            if (path.startsWith("content://")) {
+                path.toUri()
+            } else {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+            }
+        }.getOrNull()
+    }
+
+    fun shareMessagesExternally(
+        context: Context,
+        messages: List<com.connect.chat.data.local.models.Message>
+    ): Result<Unit> = runCatching {
+        require(messages.isNotEmpty()) { "Select at least one message to share." }
+        val sorted = messages.sortedBy { it.timestamp }
+        val mediaUris = mutableListOf<Uri>()
+        val mimeTypes = mutableSetOf<String>()
+        val textParts = mutableListOf<String>()
+
+        for (msg in sorted) {
+            if (!msg.mediaLocalPath.isNullOrBlank()) {
+                val uri = resolveShareableMediaUri(context, msg.mediaLocalPath)
+                    ?: error("Selected media file is restricted or unavailable for sharing.")
+                mediaUris.add(uri)
+                val mime = msg.mediaMimeType?.takeIf { it.isNotBlank() }
+                    ?: guessMimeFromName(msg.mediaFileName ?: msg.mediaLocalPath)
+                    ?: when (msg.type) {
+                        MessageType.IMAGE -> "image/*"
+                        MessageType.VIDEO -> "video/*"
+                        MessageType.AUDIO -> "audio/*"
+                        else -> "*/*"
+                    }
+                mimeTypes.add(mime)
+            } else if (msg.content.isNotBlank()) {
+                textParts.add(msg.content.trim())
+            }
+        }
+
+        val combinedText = textParts.joinToString("\n\n")
+        val chooserIntent = when {
+            mediaUris.isEmpty() -> {
+                require(combinedText.isNotBlank()) { "Selected messages contain no shareable text or media." }
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, combinedText)
+                }
+            }
+            mediaUris.size == 1 -> {
+                val uri = mediaUris.first()
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mimeTypes.firstOrNull() ?: "*/*"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    if (combinedText.isNotBlank()) {
+                        putExtra(Intent.EXTRA_TEXT, combinedText)
+                    }
+                    clipData = android.content.ClipData.newRawUri("ZeroTrace Media", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            else -> {
+                val sharedMime = if (mimeTypes.size == 1) {
+                    mimeTypes.first()
+                } else {
+                    val topLevels = mimeTypes.map { it.substringBefore('/') }.toSet()
+                    if (topLevels.size == 1) "${topLevels.first()}/*" else "*/*"
+                }
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = sharedMime
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(mediaUris))
+                    if (combinedText.isNotBlank()) {
+                        putExtra(Intent.EXTRA_TEXT, combinedText)
+                    }
+                    val clip = android.content.ClipData.newRawUri("ZeroTrace Media", mediaUris.first())
+                    mediaUris.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it)) }
+                    clipData = clip
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+        }
+        val chooser = Intent.createChooser(chooserIntent, "Share via").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (mediaUris.isNotEmpty()) {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        context.startActivity(chooser)
     }
 
     fun resolvePlayableUri(context: Context, pathOrUri: String): Uri? {
@@ -938,6 +1096,7 @@ object LocalMediaManager {
                 bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
             }
             bmp.recycle()
+            evictPreviewCache(destFile.absolutePath)
             destFile.absolutePath
         } catch (e: Exception) {
             Log.w(TAG, "Failed to save profile avatar: ${e.message}")
@@ -1003,6 +1162,7 @@ object LocalMediaManager {
                 bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
             }
             bmp.recycle()
+            evictPreviewCache(destFile.absolutePath)
             destFile.absolutePath
         } catch (e: Exception) {
             Log.w(TAG, "Failed to save peer avatar for $peerUid: ${e.message}")
@@ -1020,6 +1180,7 @@ object LocalMediaManager {
         if (peerUid.isBlank()) return
         runCatching {
             val file = File(mediaDir(context), "peer_avatar_${sanitizeFileName(peerUid)}.jpg")
+            evictPreviewCache(file.absolutePath)
             if (file.exists()) file.delete()
         }
     }
@@ -1030,6 +1191,7 @@ object LocalMediaManager {
             val target = File(pathOrUri)
             val vaultDir = mediaDir(context).canonicalPath
             if (target.exists() && target.canonicalPath.startsWith(vaultDir)) {
+                evictPreviewCache(target.absolutePath)
                 target.delete()
             }
         }

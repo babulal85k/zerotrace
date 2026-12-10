@@ -38,6 +38,7 @@ enum class InviteErrorCode {
     BLOCKED,
     RATE_LIMITED,
     UNAUTHENTICATED,
+    FEATURE_DISABLED,
     NETWORK_ERROR
 }
 

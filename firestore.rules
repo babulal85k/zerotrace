@@ -273,5 +273,183 @@ service cloud.firestore {
       allow update: if isOwner(userId) && uidNotModified(userId) && isValidAdPreferences(request.resource.data, userId);
       allow delete: if false;
     }
+
+    // ---------------------------------------------------------------
+    // ZeroTrace Admin Hierarchy, Bot Management & Group Messaging
+    // ---------------------------------------------------------------
+    function isBotAdmin() {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (
+          request.auth.token.role == 'admin' &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE'
+        )
+      );
+    }
+
+    function isGroupMember(groupId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function isGroupAdmin(groupId) {
+      return isGroupMember(groupId) && (
+        get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role == 'OWNER' ||
+        get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role == 'ADMIN'
+      );
+    }
+
+    match /admins/{adminUid} {
+      allow read: if isSuperAdmin() || isOwner(adminUid);
+      allow write: if false;
+    }
+
+    match /botPolicies/{policyId} {
+      allow read: if isBotAdmin();
+      allow write: if false;
+    }
+
+    match /bots/{botId} {
+      allow read: if isSuperAdmin() || (isBotAdmin() && resource.data.ownerAdminId == request.auth.uid);
+      allow write: if false;
+
+      match /configuration/{configId} {
+        allow read: if isSuperAdmin() || (
+          isBotAdmin() &&
+          get(/databases/$(database)/documents/bots/$(botId)).data.ownerAdminId == request.auth.uid
+        );
+        allow write: if false;
+      }
+    }
+
+    match /botUsage/{botId} {
+      allow read: if isSuperAdmin() || (
+        isBotAdmin() &&
+        get(/databases/$(database)/documents/bots/$(botId)).data.ownerAdminId == request.auth.uid
+      );
+      allow write: if false;
+
+      match /daily/{dayKey} {
+        allow read: if isSuperAdmin() || (
+          isBotAdmin() &&
+          get(/databases/$(database)/documents/bots/$(botId)).data.ownerAdminId == request.auth.uid
+        );
+        allow write: if false;
+      }
+    }
+
+    match /botJobs/{jobId} {
+      allow read: if isSuperAdmin() || (isBotAdmin() && resource.data.ownerAdminId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /botAuditLogs/{logId} {
+      allow read: if isSuperAdmin() || (isBotAdmin() && resource.data.ownerAdminId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /botUsernames/{uname} {
+      allow read, write: if false;
+    }
+
+    match /botDeduplication/{dedupId} {
+      allow read, write: if false;
+    }
+
+    match /botIdempotency/{idemId} {
+      allow read, write: if false;
+    }
+
+    match /botRateLimits/{rateId} {
+      allow read, write: if false;
+    }
+
+    match /botGroupIndex/{botId}/groups/{groupId} {
+      allow read: if isSuperAdmin() || (
+        isBotAdmin() &&
+        get(/databases/$(database)/documents/bots/$(botId)).data.ownerAdminId == request.auth.uid
+      );
+      allow write: if false;
+    }
+
+    match /groupInviteTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /userGroups/{userId}/groups/{groupId} {
+      allow read: if isOwner(userId) || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /groupReports/{reportId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /groups/{groupId} {
+      allow read: if isSuperAdmin() || isGroupMember(groupId);
+      allow write: if false;
+
+      match /members/{memberUid} {
+        allow read: if isSuperAdmin() || isGroupMember(groupId);
+        allow write: if false;
+      }
+
+      match /botMembers/{botId} {
+        allow read: if isSuperAdmin() || isGroupMember(groupId);
+        allow write: if false;
+      }
+
+      match /messages/{messageId} {
+        allow read: if isSuperAdmin() || isGroupMember(groupId);
+        allow write: if false;
+      }
+
+      match /pinnedMessages/{messageId} {
+        allow read: if isSuperAdmin() || isGroupMember(groupId);
+        allow write: if false;
+      }
+
+      match /invitations/{inviteId} {
+        allow read: if isSuperAdmin() || isGroupAdmin(groupId);
+        allow write: if false;
+      }
+
+      match /joinRequests/{requestUid} {
+        allow read: if isSuperAdmin() || isGroupAdmin(groupId) || isOwner(requestUid);
+        allow write: if false;
+      }
+    }
+
+    match /groupCalls/{callId} {
+      allow read: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource.data.groupId is string &&
+        isGroupMember(resource.data.groupId)
+      );
+      allow write: if false;
+
+      match /participants/{participantUid} {
+        allow read: if isSuperAdmin() || (
+          isAuthenticated() &&
+          isGroupMember(get(/databases/$(database)/documents/groupCalls/$(callId)).data.groupId)
+        );
+        allow write: if false;
+      }
+
+      match /invites/{inviteUid} {
+        allow read: if isSuperAdmin() || isOwner(inviteUid) || (
+          isAuthenticated() &&
+          isGroupAdmin(get(/databases/$(database)/documents/groupCalls/$(callId)).data.groupId)
+        );
+        allow write: if false;
+      }
+    }
+
+    match /callWebhookEvents/{eventId} {
+      allow read, write: if false;
+    }
   }
 }

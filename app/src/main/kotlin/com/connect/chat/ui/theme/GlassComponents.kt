@@ -1,5 +1,11 @@
 package com.connect.chat.ui.theme
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,128 +16,179 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.connect.chat.data.local.ChatWallpaperOption
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun isConnectDarkTheme(): Boolean = LocalZeroTraceTokens.current.isDark
 
-fun glassSurfaceColor(isDark: Boolean, elevated: Boolean = false): Color = when {
-    isDark && elevated -> ZeroTraceElevatedSurface.copy(alpha = 0.93f)
-    isDark -> ZeroTraceSurface.copy(alpha = 0.90f)
-    elevated -> ConnectGlassElevatedLight
-    else -> ConnectGlassSurfaceLight
+@Composable
+fun glassSurfaceColor(isDark: Boolean, elevated: Boolean = false): Color {
+    val colors = LocalThemeColors.current
+    return when {
+        isDark && elevated -> colors.elevatedSurface.copy(alpha = (colors.cardAlpha + 0.05f).coerceAtMost(0.98f))
+        isDark -> colors.surfaceContainer.copy(alpha = colors.cardAlpha)
+        elevated -> ConnectGlassElevatedLight
+        else -> ConnectGlassSurfaceLight
+    }
 }
 
-fun glassHeaderColor(isDark: Boolean): Color =
-    if (isDark) ZeroTraceSecondaryBg.copy(alpha = 0.96f) else ConnectGlassHeaderLight
+@Composable
+fun glassHeaderColor(isDark: Boolean): Color {
+    val colors = LocalThemeColors.current
+    return if (isDark) colors.headerTop else ConnectGlassHeaderLight
+}
 
-fun glassBorderBrush(isDark: Boolean, selected: Boolean = false): Brush = Brush.linearGradient(
-    colors = when {
-        selected -> listOf(
-            ZeroTracePrimaryBlue.copy(alpha = 0.56f),
-            ZeroTraceSecondaryCyan.copy(alpha = 0.36f),
-            ZeroTraceDivider.copy(alpha = 0.45f)
-        )
-        isDark -> listOf(
-            Color.White.copy(alpha = 0.09f),
-            ZeroTraceDivider.copy(alpha = 0.72f),
-            ZeroTraceDivider.copy(alpha = 0.30f)
-        )
-        else -> listOf(ConnectGlassBorderTopLight, ConnectGlassBorderBottomLight)
+@Composable
+fun glassBorderBrush(isDark: Boolean, selected: Boolean = false): Brush {
+    val gradients = LocalThemeGradients.current
+    return when {
+        selected -> gradients.cardSelectedBorderBrush
+        isDark -> gradients.cardBorderBrush
+        else -> Brush.linearGradient(listOf(ConnectGlassBorderTopLight, ConnectGlassBorderBottomLight))
     }
-)
+}
 
 @Composable
 fun ConnectAmbientBackground(
     modifier: Modifier = Modifier,
     wallpaper: ChatWallpaperOption = LocalChatWallpaper.current,
+    forceStatic: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val tokens = LocalZeroTraceTokens.current
-    val isDark = tokens.isDark
-    val accent = tokens.primaryAccent
+    val config = LocalThemeConfig.current
+    val colors = config.colors
+    val effects = config.effects
+    val animations = config.animations
+    val isDark = colors.isDark
 
-    val baseGradient = if (!isDark) {
-        Brush.verticalGradient(
-            colors = listOf(
-                ZeroTraceLightMainBg,
-                ZeroTraceLightSecondaryBg,
-                Color(0xFFE7EFFA)
-            )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isScreenVisible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val shouldAnimate = !forceStatic &&
+        isScreenVisible &&
+        animations.backgroundGradientAnimated &&
+        effects.backgroundAnimationEnabled &&
+        effects.ambientGlowAlpha > 0f
+
+    val phaseState: State<Float>? = if (shouldAnimate) {
+        val transition = rememberInfiniteTransition(label = "ambientGradientPhase")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = animations.gradientCycleDurationMs.coerceAtLeast(4500),
+                    easing = LinearEasing
+                ),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "ambientAngle"
         )
     } else {
-        when (wallpaper) {
-            ChatWallpaperOption.DEEP_SPACE -> Brush.verticalGradient(
-                colors = listOf(Color(0xFF030B17), Color(0xFF051122), Color(0xFF040D1B))
-            )
-            ChatWallpaperOption.MINIMAL_MATTE -> Brush.verticalGradient(
-                colors = listOf(ZeroTraceMainBg, ZeroTraceMainBg)
-            )
-            ChatWallpaperOption.MIDNIGHT_NAVY, ChatWallpaperOption.BLUE_HORIZON -> Brush.verticalGradient(
-                colors = listOf(
-                    ZeroTraceMainBg,
-                    Color(0xFF081B32),
-                    ZeroTraceSecondaryBg,
-                    Color(0xFF07172C),
-                    ZeroTraceMainBg
-                )
-            )
-        }
+        null
     }
 
-    val glowAlpha = when {
-        !isDark -> 0.08f
-        wallpaper == ChatWallpaperOption.MINIMAL_MATTE -> 0.0f
-        wallpaper == ChatWallpaperOption.BLUE_HORIZON -> 0.13f
-        wallpaper == ChatWallpaperOption.DEEP_SPACE -> 0.05f
-        else -> 0.085f
+    val wallpaperAlphaFactor = when (wallpaper) {
+        ChatWallpaperOption.MINIMAL_MATTE -> 0.45f
+        ChatWallpaperOption.DEEP_SPACE -> 0.72f
+        ChatWallpaperOption.BLUE_HORIZON -> 1.18f
+        ChatWallpaperOption.MIDNIGHT_NAVY -> 1.0f
     }
+    val glowAlpha = (effects.ambientGlowAlpha * wallpaperAlphaFactor).coerceIn(0f, 0.24f)
+    val isWave = effects.backgroundEffect == BackgroundEffect.ANIMATED_WAVE
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(baseGradient)
-            .drawBehind {
-                if (glowAlpha > 0f) {
-                    // Restrained upper-right electric blue architectural depth
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(accent.copy(alpha = glowAlpha), Color.Transparent),
-                            center = Offset(size.width * 0.90f, size.height * 0.07f),
-                            radius = size.maxDimension * 0.44f
-                        ),
-                        radius = size.maxDimension * 0.44f,
-                        center = Offset(size.width * 0.90f, size.height * 0.07f)
+            .background(config.gradients.backgroundBrush)
+            .drawWithCache {
+                if (glowAlpha <= 0f) {
+                    onDrawBehind {}
+                } else {
+                    val primaryRadius = (size.maxDimension * 0.46f).coerceAtLeast(1f)
+                    val primaryBrush = Brush.radialGradient(
+                        colors = listOf(colors.primaryAccent.copy(alpha = glowAlpha), Color.Transparent),
+                        center = Offset.Zero,
+                        radius = primaryRadius
                     )
-                    // Mid-left restrained cyan atmospheric depth
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ZeroTraceSecondaryCyan.copy(alpha = glowAlpha * 0.42f), Color.Transparent),
-                            center = Offset(size.width * 0.06f, size.height * 0.46f),
-                            radius = size.maxDimension * 0.36f
-                        ),
-                        radius = size.maxDimension * 0.36f,
-                        center = Offset(size.width * 0.06f, size.height * 0.46f)
+                    val secondaryRadius = (size.maxDimension * 0.36f).coerceAtLeast(1f)
+                    val secondaryBrush = Brush.radialGradient(
+                        colors = listOf(colors.secondaryAccent.copy(alpha = glowAlpha * 0.45f), Color.Transparent),
+                        center = Offset.Zero,
+                        radius = secondaryRadius
                     )
-                    // Lower-right subtle navy balance
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ZeroTraceTertiaryBlue.copy(alpha = glowAlpha * 0.45f), Color.Transparent),
-                            center = Offset(size.width * 0.86f, size.height * 0.90f),
-                            radius = size.maxDimension * 0.40f
-                        ),
-                        radius = size.maxDimension * 0.40f,
-                        center = Offset(size.width * 0.86f, size.height * 0.90f)
+                    val tertiaryRadius = (size.maxDimension * 0.40f).coerceAtLeast(1f)
+                    val tertiaryBrush = Brush.radialGradient(
+                        colors = listOf(colors.headerHighlightAccent.copy(alpha = glowAlpha * 0.52f), Color.Transparent),
+                        center = Offset.Zero,
+                        radius = tertiaryRadius
                     )
+                    val waveBrush = if (isWave && isDark) {
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                colors.secondaryAccent.copy(alpha = glowAlpha * 0.38f),
+                                colors.headerHighlightAccent.copy(alpha = glowAlpha * 0.32f),
+                                Color.Transparent
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height * 0.22f)
+                        )
+                    } else {
+                        null
+                    }
+
+                    onDrawBehind {
+                        val phase = phaseState?.value ?: 0f
+                        val driftX = if (phaseState != null) cos(phase) * (size.width * 0.06f) else 0f
+                        val driftY = if (phaseState != null) sin(phase) * (size.height * 0.04f) else 0f
+
+                        translate(
+                            left = size.width * 0.88f + driftX,
+                            top = size.height * 0.08f + driftY
+                        ) {
+                            drawCircle(brush = primaryBrush, radius = primaryRadius, center = Offset.Zero)
+                        }
+                        translate(
+                            left = size.width * 0.08f - driftX * 0.8f,
+                            top = size.height * 0.44f - driftY
+                        ) {
+                            drawCircle(brush = secondaryBrush, radius = secondaryRadius, center = Offset.Zero)
+                        }
+                        translate(
+                            left = size.width * 0.84f + driftY * 0.6f,
+                            top = size.height * 0.88f
+                        ) {
+                            drawCircle(brush = tertiaryBrush, radius = tertiaryRadius, center = Offset.Zero)
+                        }
+                        if (waveBrush != null) {
+                            val waveY = size.height * (0.20f + (sin(phase) * 0.05f))
+                            translate(left = 0f, top = waveY) {
+                                drawRect(
+                                    brush = waveBrush,
+                                    size = size.copy(height = size.height - waveY)
+                                )
+                            }
+                        }
+                    }
                 }
             },
         content = content
@@ -141,56 +198,72 @@ fun ConnectAmbientBackground(
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(ZeroTraceRadius.lg),
+    shape: Shape? = null,
     elevated: Boolean = false,
     selected: Boolean = false,
     tintColor: Color? = null,
-    borderWidth: Dp = 0.85.dp,
+    borderWidth: Dp? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val isDark = isConnectDarkTheme()
-    val tokens = LocalZeroTraceTokens.current
+    val config = LocalThemeConfig.current
+    val colors = config.colors
+    val effects = config.effects
+    val isDark = colors.isDark
+    val resolvedShape = shape ?: if (elevated) config.shapes.elevatedCardShape else config.shapes.cardShape
+
     val resolvedTint = tintColor ?: when {
-        isDark && elevated -> tokens.elevatedSurface.copy(alpha = 0.93f)
-        isDark -> tokens.surface.copy(alpha = 0.90f)
+        isDark && elevated -> colors.elevatedSurface.copy(alpha = (colors.cardAlpha + 0.06f).coerceAtMost(0.98f))
+        isDark -> colors.surfaceContainer.copy(alpha = colors.cardAlpha)
         elevated -> ConnectGlassElevatedLight
         else -> ConnectGlassSurfaceLight
     }
-    val sheenBrush = if (isDark) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (elevated) 0.048f else 0.025f),
-                Color.Transparent,
-                Color.Black.copy(alpha = 0.09f)
+    val sheenBrush = remember(isDark, elevated) {
+        if (isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (elevated) 0.048f else 0.025f),
+                    Color.Transparent,
+                    Color.Black.copy(alpha = 0.09f)
+                )
             )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(Color.White.copy(alpha = 0.45f), Color.Transparent)
-        )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(Color.White.copy(alpha = 0.45f), Color.Transparent)
+            )
+        }
     }
 
     val cardElevation = when {
-        elevated -> 8.dp
-        selected -> 5.dp
-        else -> 2.dp
+        config.themeId == ZeroTraceThemeId.AMOLED && !selected && !elevated -> 0.dp
+        elevated -> effects.elevatedCardElevation
+        selected -> (effects.cardElevation + 2.dp)
+        else -> effects.cardElevation
     }
     val shadowTone = if (isDark) {
-        if (selected || elevated) ZeroTracePrimaryBlue.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.50f)
+        if ((selected || elevated) && effects.isGlowEnabled) {
+            colors.glowColor.copy(alpha = (effects.componentGlowAlpha * 1.1f).coerceIn(0.08f, 0.40f))
+        } else {
+            Color.Black.copy(alpha = 0.45f)
+        }
     } else {
         Color.Black.copy(alpha = 0.14f)
+    }
+    val resolvedBorderWidth = borderWidth ?: if (selected) {
+        effects.selectedCardBorderWidth
+    } else {
+        effects.cardBorderWidth
     }
 
     Surface(
         modifier = modifier.shadow(
             elevation = cardElevation,
-            shape = shape,
+            shape = resolvedShape,
             ambientColor = shadowTone,
             spotColor = shadowTone
         ),
-        shape = shape,
+        shape = resolvedShape,
         color = resolvedTint,
-        border = BorderStroke(if (selected) 1.dp else borderWidth, glassBorderBrush(isDark, selected = selected)),
+        border = BorderStroke(resolvedBorderWidth, glassBorderBrush(isDark, selected = selected)),
         shadowElevation = cardElevation
     ) {
         Column(

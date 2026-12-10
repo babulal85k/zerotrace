@@ -7,11 +7,13 @@ import com.connect.chat.data.local.models.SubscriptionPlan
 import com.connect.chat.data.local.models.SubscriptionSource
 import com.connect.chat.data.local.models.SubscriptionStatus
 import com.connect.chat.data.local.models.SystemConfig
+import com.connect.chat.data.local.models.SystemFeature
 import com.connect.chat.data.local.models.UserMetadataStats
 import com.connect.chat.data.local.models.UserModerationState
 import com.connect.chat.data.local.models.UserSubscription
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -102,5 +104,79 @@ class AdminAndProModelsTest {
         assertEquals(0L, stats.callsStartedCount)
         assertEquals(0L, stats.statusesPostedCount)
         assertEquals(0L, stats.reportsSubmittedCount)
+    }
+
+    @Test
+    fun systemConfigWithGlobalAppDisabledTogglesCleanlyWhilePreservingFlags() {
+        val base = SystemConfig(
+            maintenanceMode = false,
+            maintenanceMessage = SystemConfig.DEFAULT_MAINTENANCE_MESSAGE,
+            announcementText = "Service notice",
+            announcementLevel = AnnouncementLevel.WARNING,
+            requireProForApp = true,
+            subscriptionsMenuEnabled = false,
+            vaultEnabled = false,
+            smartRepliesEnabled = false
+        )
+
+        val disabled = base.withGlobalAppDisabled(disable = true)
+        assertTrue(disabled.maintenanceMode)
+        assertEquals(SystemConfig.DEFAULT_APP_DISABLED_MESSAGE, disabled.maintenanceMessage)
+        assertEquals("Service notice", disabled.announcementText)
+        assertEquals(AnnouncementLevel.WARNING, disabled.announcementLevel)
+        assertTrue(disabled.requireProForApp)
+        assertFalse(disabled.subscriptionsMenuEnabled)
+        assertFalse(disabled.vaultEnabled)
+        assertFalse(disabled.smartRepliesEnabled)
+
+        val reenabled = disabled.withGlobalAppDisabled(disable = false)
+        assertFalse(reenabled.maintenanceMode)
+        assertEquals(SystemConfig.DEFAULT_MAINTENANCE_MESSAGE, reenabled.maintenanceMessage)
+        assertEquals("Service notice", reenabled.announcementText)
+        assertTrue(reenabled.requireProForApp)
+        assertFalse(reenabled.subscriptionsMenuEnabled)
+        assertFalse(reenabled.vaultEnabled)
+        assertFalse(reenabled.smartRepliesEnabled)
+
+        val customDisabled = base.copy(maintenanceMessage = "Emergency freeze")
+            .withGlobalAppDisabled(disable = true)
+        assertEquals("Emergency freeze", customDisabled.maintenanceMessage)
+    }
+
+    @Test
+    fun systemFeatureRegistryAndPerFeatureTogglesWorkCorrectly() {
+        assertEquals(17, SystemFeature.entries.size)
+        val defaults = SystemConfig()
+        assertEquals(17, defaults.totalFeatureCount())
+        assertEquals(17, defaults.enabledFeatureCount())
+        SystemFeature.entries.forEach { feature ->
+            assertTrue("Expected ${feature.key} to default ON", defaults.isFeatureEnabled(feature))
+            assertTrue("Expected ${feature.key} toggle to default ON", defaults.isFeatureToggleOn(feature))
+            assertEquals(feature, SystemFeature.fromKey(feature.key))
+        }
+        assertNull(SystemFeature.fromKey("nonExistentFlag"))
+
+        // Disabling CALLS pauses effective VIDEO_CALLS while preserving its stored toggle
+        val callsDisabled = defaults.withFeatureEnabled(SystemFeature.CALLS, false)
+        assertFalse(callsDisabled.isFeatureEnabled(SystemFeature.CALLS))
+        assertFalse(callsDisabled.isFeatureEnabled(SystemFeature.VIDEO_CALLS))
+        assertTrue(callsDisabled.isFeatureToggleOn(SystemFeature.VIDEO_CALLS))
+        assertEquals(16, callsDisabled.enabledFeatureCount())
+
+        // Toggling multiple features and re-enabling all
+        val multiOff = callsDisabled
+            .withFeatureEnabled(SystemFeature.SMART_REPLIES, false)
+            .withFeatureEnabled(SystemFeature.VAULT, false)
+            .withFeatureEnabled(SystemFeature.INVITES, false)
+        assertEquals(13, multiOff.enabledFeatureCount())
+        assertFalse(multiOff.toFeatureFlagsMap()[SystemFeature.SMART_REPLIES.key]!!)
+        assertFalse(multiOff.toFeatureFlagsMap()[SystemFeature.VAULT.key]!!)
+        assertFalse(multiOff.toFeatureFlagsMap()[SystemFeature.INVITES.key]!!)
+
+        val allOn = multiOff.withAllFeaturesEnabled()
+        assertEquals(17, allOn.enabledFeatureCount())
+        SystemFeature.entries.forEach { feature ->
+            assertTrue(allOn.isFeatureEnabled(feature))
+        }
     }
 }

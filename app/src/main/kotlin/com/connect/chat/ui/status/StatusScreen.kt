@@ -39,7 +39,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import com.connect.chat.ui.common.FeatureDisabledPlaceholder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -61,7 +63,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -112,10 +113,13 @@ import com.connect.chat.data.local.models.StatusItem
 import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
+import com.connect.chat.ui.components.ZeroTraceModalBottomSheet
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
+import com.connect.chat.ui.theme.ThemeDefaults
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
 import com.connect.chat.ui.theme.blueGlow
@@ -153,6 +157,7 @@ fun StatusTabContent(
     savedContactsCount: Int,
     statuses: List<StatusItem>,
     canPostStatus: Boolean = true,
+    isFeatureEnabled: Boolean = true,
     openCreatorTrigger: Int = 0,
     onCreateTextStatus: suspend (text: String, bgHex: String) -> Unit,
     onCreateMediaStatus: suspend (info: StoredMediaInfo, caption: String) -> Unit,
@@ -160,7 +165,19 @@ fun StatusTabContent(
     onDeleteMyStatus: (statusId: String) -> Unit,
     onReplyToStatus: (ownerId: String, ownerName: String, replyText: String) -> Unit
 ) {
+    if (!isFeatureEnabled) {
+        FeatureDisabledPlaceholder(
+            title = "Status Stories Disabled",
+            message = "24-hour status stories have been temporarily disabled by the administrator.",
+            icon = Icons.Default.AutoAwesome
+        )
+        return
+    }
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
+    val shapes = themeConfig.shapes
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
     val scope = rememberCoroutineScope()
 
@@ -387,10 +404,10 @@ fun StatusTabContent(
     }
 
     if (showPrivacySheet) {
-        ModalBottomSheet(
+        ZeroTraceModalBottomSheet(
             onDismissRequest = { showPrivacySheet = false },
             containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
-        ) {
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -456,10 +473,10 @@ fun StatusTabContent(
     }
 
     if (showCreatorSheet && canPostStatus) {
-        ModalBottomSheet(
+        ZeroTraceModalBottomSheet(
             onDismissRequest = { showCreatorSheet = false },
             containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
-        ) {
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -587,19 +604,19 @@ fun StatusTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = dims.listBottomContentPadding),
+        verticalArrangement = Arrangement.spacedBy(dims.sectionGap)
     ) {
         // Top Compact Privacy Bar + Quick Compose Actions
         item(key = "status_privacy_pill") {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = shapes.cardShape,
                 color = tokens.surface.copy(alpha = 0.86f),
-                border = BorderStroke(0.8.dp, tokens.divider),
+                border = BorderStroke(effects.cardBorderWidth, tokens.divider),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .padding(horizontal = dims.cardHorizontalMargin)
+                    .clip(shapes.cardShape)
                     .clickable { showPrivacySheet = true }
             ) {
                 Row(
@@ -682,7 +699,7 @@ fun StatusTabContent(
         }
 
         // Story-Style Horizontal Carousel
-        item(key = "story_carousel_header") {
+        item(key = "story_carousel_header", contentType = "section_header") {
             ZeroTraceSectionTag(
                 label = "Story Reel",
                 trailing = if (contactGroups.isEmpty()) "24h Ephemeral" else "${recentGroups.size} unseen • ${contactGroups.size} contacts",
@@ -692,12 +709,12 @@ fun StatusTabContent(
             )
         }
 
-        item(key = "story_carousel") {
+        item(key = "story_carousel", contentType = "story_carousel") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(key = "my_story_tile") {
+                item(key = "my_story_tile", contentType = "my_story_tile") {
                     MyStoryTile(
                         myName = myName,
                         myAvatarSeed = myAvatarSeed,
@@ -726,7 +743,7 @@ fun StatusTabContent(
                     )
                 }
 
-                items(contactGroups, key = { "story_tile_${it.ownerId}" }) { group ->
+                items(contactGroups, key = { "story_tile_${it.ownerId}" }, contentType = { "contact_story_tile" }) { group ->
                     ContactStoryTile(
                         group = group,
                         avatarPhotoPath = contactAvatarPhotos[group.ownerId],
@@ -738,7 +755,7 @@ fun StatusTabContent(
         }
 
         // Quick Story Compose Strip
-        item(key = "quick_compose_strip") {
+        item(key = "quick_compose_strip", contentType = "quick_compose_strip") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -771,7 +788,7 @@ fun StatusTabContent(
 
         // My Active Updates Management Section (if user posted any)
         if (myStatuses.isNotEmpty()) {
-            item(key = "my_active_hdr") {
+            item(key = "my_active_hdr", contentType = "section_header") {
                 ZeroTraceSectionTag(
                     label = "My Active Updates",
                     trailing = "${myStatuses.size} active",
@@ -780,7 +797,7 @@ fun StatusTabContent(
                         .padding(horizontal = 14.dp)
                 )
             }
-            items(myStatuses, key = { "my_item_${it.id}" }) { item ->
+            items(myStatuses, key = { "my_item_${it.id}" }, contentType = { "my_status_row" }) { item ->
                 GlassCard(
                     shape = ZeroTraceRadius.cardShape,
                     elevated = true,
@@ -845,7 +862,7 @@ fun StatusTabContent(
         }
 
         if (recentGroups.isNotEmpty()) {
-            item(key = "recent_header") {
+            item(key = "recent_header", contentType = "section_header") {
                 ZeroTraceSectionTag(
                     label = "Recent Updates",
                     trailing = "${recentGroups.size} unseen",
@@ -854,7 +871,7 @@ fun StatusTabContent(
                         .padding(horizontal = 14.dp)
                 )
             }
-            items(recentGroups, key = { "recent_${it.ownerId}" }) { group ->
+            items(recentGroups, key = { "recent_${it.ownerId}" }, contentType = { "status_group_row" }) { group ->
                 StatusGroupRow(
                     group = group,
                     avatarPhotoPath = contactAvatarPhotos[group.ownerId],
@@ -865,7 +882,7 @@ fun StatusTabContent(
         }
 
         if (viewedGroups.isNotEmpty()) {
-            item(key = "viewed_header") {
+            item(key = "viewed_header", contentType = "section_header") {
                 ZeroTraceSectionTag(
                     label = "Viewed Updates",
                     trailing = "${viewedGroups.size}",
@@ -874,7 +891,7 @@ fun StatusTabContent(
                         .padding(horizontal = 14.dp)
                 )
             }
-            items(viewedGroups, key = { "viewed_${it.ownerId}" }) { group ->
+            items(viewedGroups, key = { "viewed_${it.ownerId}" }, contentType = { "status_group_row" }) { group ->
                 StatusGroupRow(
                     group = group,
                     avatarPhotoPath = contactAvatarPhotos[group.ownerId],
@@ -885,7 +902,7 @@ fun StatusTabContent(
         }
 
         if (recentGroups.isEmpty() && viewedGroups.isEmpty()) {
-            item(key = "empty_contact_statuses") {
+            item(key = "empty_contact_statuses", contentType = "empty_statuses") {
                 GlassCard(
                     shape = ZeroTraceRadius.elevatedCardShape,
                     elevated = true,
@@ -1167,8 +1184,12 @@ private fun StoryCardBackdrop(
         }
         StatusMediaType.IMAGE, StatusMediaType.VIDEO -> {
             val isVideo = item.mediaType == StatusMediaType.VIDEO
-            val thumb by produceState<Bitmap?>(initialValue = null, key1 = item.mediaLocalPath) {
-                value = LocalMediaManager.loadPreviewBitmap(context, item.mediaLocalPath, isVideo = isVideo)
+            val cachedThumb = remember(item.mediaLocalPath, isVideo) {
+                LocalMediaManager.getCachedPreviewBitmap(item.mediaLocalPath, isVideo = isVideo, maxDimension = 320)
+            }
+            val thumb by produceState<Bitmap?>(initialValue = cachedThumb, key1 = item.mediaLocalPath, key2 = isVideo) {
+                value = LocalMediaManager.getCachedPreviewBitmap(item.mediaLocalPath, isVideo = isVideo, maxDimension = 320)
+                    ?: LocalMediaManager.loadPreviewBitmap(context, item.mediaLocalPath, isVideo = isVideo, maxDimension = 320)
             }
             if (thumb != null) {
                 Image(
@@ -1298,8 +1319,12 @@ private fun StatusMiniPreview(
         }
         StatusMediaType.IMAGE, StatusMediaType.VIDEO -> {
             val isVideo = item.mediaType == StatusMediaType.VIDEO
-            val thumb by produceState<Bitmap?>(initialValue = null, key1 = item.mediaLocalPath) {
-                value = LocalMediaManager.loadPreviewBitmap(context, item.mediaLocalPath, isVideo = isVideo)
+            val cachedThumb = remember(item.mediaLocalPath, isVideo) {
+                LocalMediaManager.getCachedPreviewBitmap(item.mediaLocalPath, isVideo = isVideo, maxDimension = 192)
+            }
+            val thumb by produceState<Bitmap?>(initialValue = cachedThumb, key1 = item.mediaLocalPath, key2 = isVideo) {
+                value = LocalMediaManager.getCachedPreviewBitmap(item.mediaLocalPath, isVideo = isVideo, maxDimension = 192)
+                    ?: LocalMediaManager.loadPreviewBitmap(context, item.mediaLocalPath, isVideo = isVideo, maxDimension = 192)
             }
             Box(
                 modifier = Modifier
@@ -2091,7 +2116,7 @@ private fun StatusViewerDialog(
 }
 
 private fun parseHexColor(hex: String): Color =
-    runCatching { Color(hex.toColorInt()) }.getOrElse { Color(0xFF0B2038) }
+    runCatching { Color(hex.toColorInt()) }.getOrElse { Color(ThemeDefaults.DEFAULT_SURFACE_ARGB) }
 
 private fun formatRelativeTime(timestamp: Long): String {
     val diffSec = ((System.currentTimeMillis() - timestamp) / 1000L).coerceAtLeast(0L)

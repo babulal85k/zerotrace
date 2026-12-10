@@ -197,7 +197,7 @@ class SavedContactsPersistenceTest {
             }
         }
 
-        composeTestRule.onNodeWithText("Saved Contacts").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Saved Contacts", ignoreCase = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("10").assertIsDisplayed()
     }
 }

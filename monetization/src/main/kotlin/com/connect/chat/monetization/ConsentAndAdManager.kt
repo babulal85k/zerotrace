@@ -2,31 +2,46 @@ package com.connect.chat.monetization
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.util.Log
+import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.monetization.model.AdConfiguration
 import com.connect.chat.monetization.model.AdConsentPreferences
@@ -39,6 +54,7 @@ import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import com.google.android.ump.ConsentInformation
 import com.google.android.ump.ConsentRequestParameters
@@ -69,8 +85,11 @@ class ConsentAndAdManager(
     companion object {
         private const val TAG = "ConsentAndAdManager"
 
-        // Official Google AdMob Sample Banner Ad Unit ID for testing.
-        // Replace with your production Ad Unit ID from AdMob Console before release.
+        // Production Banner Ad Unit ID ("search") from Google AdMob Console
+        const val SEARCH_BANNER_AD_UNIT_ID = "ca-app-pub-6830479124011405/9201484319"
+
+        // Official Google AdMob Sample Banner Ad Unit ID used automatically in debug builds
+        // to comply with AdMob invalid-traffic policies during development/testing.
         const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
     }
 
@@ -197,6 +216,26 @@ class ConsentAndAdManager(
         }
     }
 
+    fun isPlacementStructurallyEligible(
+        surface: AdSurface,
+        entitlements: VerifiedEntitlements = entitlementService.entitlements.value,
+        adConfig: AdConfiguration = entitlementService.adConfiguration.value,
+        consent: AdConsentPreferences = _consentPreferences.value,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!surface.isAllowed) return false
+        if (!adConfig.enabled) return false
+        if (entitlements.isAdFree(nowMillis)) return false
+        val placementAllowed = when (surface) {
+            AdSurface.DISCOVER_PEOPLE -> adConfig.discoverPeopleEnabled
+            AdSurface.BUSINESS_DISCOVERY -> adConfig.businessDiscoveryEnabled
+            else -> false
+        }
+        if (!placementAllowed) return false
+        if (adConfig.requireUmpConsent && !consent.canRequestAds) return false
+        return true
+    }
+
     fun evaluateEligibility(
         surface: AdSurface,
         entitlements: VerifiedEntitlements = entitlementService.entitlements.value,
@@ -247,11 +286,18 @@ class ConsentAndAdManager(
         )
     }
 
+    fun resolveBannerAdUnitId(
+        productionAdUnitId: String = SEARCH_BANNER_AD_UNIT_ID,
+        isDebuggable: Boolean = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    ): String = if (isDebuggable) TEST_BANNER_AD_UNIT_ID else productionAdUnitId
+
     fun ensureMobileAdsInitializedIfEligible(surface: AdSurface): Boolean {
         val decision = evaluateEligibility(surface)
         if (!decision.eligible) return false
         if (mobileAdsInitialized.compareAndSet(false, true)) {
-            runCatching { MobileAds.initialize(context.applicationContext) }
+            scope.launch {
+                runCatching { MobileAds.initialize(context.applicationContext) }
+            }
         }
         return true
     }
@@ -290,13 +336,19 @@ class ConsentAndAdManager(
     }
 }
 
+enum class AdBannerSlotState {
+    LOADING,
+    LOADED,
+    UNAVAILABLE
+}
+
 @Composable
 fun ZeroTraceSponsoredAdCard(
     surface: AdSurface,
     entitlementService: EntitlementService,
     adManager: ConsentAndAdManager,
     modifier: Modifier = Modifier,
-    adUnitId: String = ConsentAndAdManager.TEST_BANNER_AD_UNIT_ID,
+    adUnitId: String = ConsentAndAdManager.SEARCH_BANNER_AD_UNIT_ID,
     cardColor: Color = Color(0xFF0E1D33),
     borderColor: Color = Color(0xFF23395D),
     primaryTextColor: Color = Color(0xFFEAF2FF),
@@ -310,32 +362,189 @@ fun ZeroTraceSponsoredAdCard(
     val adConfig by entitlementService.adConfiguration.collectAsStateWithLifecycle()
     val consent by adManager.consentPreferences.collectAsStateWithLifecycle()
 
-    val decision = remember(surface, entitlements, adConfig, consent) {
-        adManager.evaluateEligibility(
+    val resolvedAdUnitId = remember(adUnitId) {
+        adManager.resolveBannerAdUnitId(adUnitId)
+    }
+    val structurallyEligible = remember(surface, entitlements, adConfig, consent) {
+        adManager.isPlacementStructurallyEligible(
             surface = surface,
             entitlements = entitlements,
             adConfig = adConfig,
             consent = consent
         )
     }
+    var hasMountedAdSession by remember(surface, resolvedAdUnitId) {
+        mutableStateOf(false)
+    }
+
+    if (!structurallyEligible) {
+        hasMountedAdSession = false
+        return
+    }
+
+    val nonPersonalizedOnly = consent.nonPersonalizedOnly || adConfig.nonPersonalizedFallback
+    val decision = remember(surface, entitlements, adConfig, consent, hasMountedAdSession) {
+        if (hasMountedAdSession) {
+            AdEligibilityResult(
+                eligible = true,
+                reason = "Active placement session",
+                nonPersonalizedOnly = nonPersonalizedOnly
+            )
+        } else {
+            adManager.evaluateEligibility(
+                surface = surface,
+                entitlements = entitlements,
+                adConfig = adConfig,
+                consent = consent
+            )
+        }
+    }
 
     if (!decision.eligible) return
 
     val context = LocalContext.current
-    val initialized = remember(surface, decision.eligible) {
-        adManager.ensureMobileAdsInitializedIfEligible(surface)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val initialized = remember(surface, resolvedAdUnitId, hasMountedAdSession) {
+        hasMountedAdSession || adManager.ensureMobileAdsInitializedIfEligible(surface)
     }
     if (!initialized) return
+    hasMountedAdSession = true
 
+    val currentAdManager by rememberUpdatedState(adManager)
+    val currentSurface by rememberUpdatedState(surface)
+
+    val density = LocalDensity.current
+    val windowWidthPx = LocalWindowInfo.current.containerSize.width
+    val screenWidthDp = if (windowWidthPx > 0) {
+        with(density) { windowWidthPx.toDp().value.toInt() }
+    } else {
+        411
+    }
+    val availableWidthDp = (screenWidthDp - 60).coerceAtLeast(240)
+    val useStandardBanner = availableWidthDp >= 320
+    val bannerWidthKey = if (useStandardBanner) 320 else availableWidthDp
+    val adHeightDp = 50.dp
+
+    var slotState by remember(resolvedAdUnitId, bannerWidthKey, decision.nonPersonalizedOnly) {
+        mutableStateOf(AdBannerSlotState.LOADING)
+    }
+
+    val bannerSize = remember(bannerWidthKey, useStandardBanner) {
+        if (useStandardBanner) {
+            AdSize.BANNER
+        } else {
+            AdSize.getInlineAdaptiveBannerAdSize(bannerWidthKey, 50)
+        }
+    }
+
+    val adContainer = remember(resolvedAdUnitId, bannerSize, decision.nonPersonalizedOnly) {
+        val wrapper = FrameLayout(context)
+        val heightPx = with(density) { adHeightDp.roundToPx() }
+        val widthPx = if (useStandardBanner) {
+            with(density) { 320.dp.roundToPx() }
+        } else {
+            FrameLayout.LayoutParams.MATCH_PARENT
+        }
+        val adView = AdView(context).apply {
+            setAdSize(bannerSize)
+            this.adUnitId = resolvedAdUnitId
+            adListener = object : AdListener() {
+                override fun onAdLoaded() {
+                    slotState = AdBannerSlotState.LOADED
+                }
+
+                override fun onAdFailedToLoad(error: LoadAdError) {
+                    slotState = AdBannerSlotState.UNAVAILABLE
+                }
+
+                override fun onAdImpression() {
+                    currentAdManager.recordAdImpression(currentSurface)
+                }
+
+                override fun onAdClicked() {
+                    currentAdManager.recordAdClick(currentSurface)
+                }
+            }
+            loadAd(currentAdManager.buildAdRequest(decision.nonPersonalizedOnly))
+        }
+        wrapper.addView(
+            adView,
+            FrameLayout.LayoutParams(widthPx, heightPx, android.view.Gravity.CENTER)
+        )
+        wrapper to adView
+    }
+    val adWrapperView = adContainer.first
+    val adView = adContainer.second
+
+    DisposableEffect(lifecycleOwner, adView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> adView.resume()
+                Lifecycle.Event.ON_PAUSE -> adView.pause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            adView.destroy()
+        }
+    }
+
+    ZeroTraceSponsoredAdCardShell(
+        slotState = slotState,
+        nonPersonalizedOnly = decision.nonPersonalizedOnly,
+        modifier = modifier,
+        cardColor = cardColor,
+        borderColor = borderColor,
+        primaryTextColor = primaryTextColor,
+        secondaryTextColor = secondaryTextColor,
+        accentColor = accentColor,
+        adSlotContent = {
+            AndroidView(
+                factory = { adWrapperView },
+                update = {},
+                modifier = (
+                    if (useStandardBanner) {
+                        Modifier
+                            .width(320.dp)
+                            .height(adHeightDp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .height(adHeightDp)
+                    }
+                    ).graphicsLayer {
+                        alpha = if (slotState == AdBannerSlotState.UNAVAILABLE) 0f else 1f
+                    }
+            )
+        }
+    )
+}
+
+@Composable
+fun ZeroTraceSponsoredAdCardShell(
+    slotState: AdBannerSlotState,
+    nonPersonalizedOnly: Boolean,
+    modifier: Modifier = Modifier,
+    cardColor: Color = Color(0xFF0E1D33),
+    borderColor: Color = Color(0xFF23395D),
+    primaryTextColor: Color = Color(0xFFEAF2FF),
+    secondaryTextColor: Color = Color(0xFF8FA8C8),
+    accentColor: Color = Color(0xFF0878F9),
+    adSlotContent: @Composable () -> Unit = {}
+) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = cardColor,
         border = BorderStroke(0.8.dp, borderColor),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 18.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -344,55 +553,59 @@ fun ZeroTraceSponsoredAdCard(
                     color = accentColor.copy(alpha = 0.16f)
                 ) {
                     Text(
-                        text = "Sponsored • Ad",
+                        text = if (slotState == AdBannerSlotState.UNAVAILABLE) {
+                            "ZeroTrace Plus"
+                        } else {
+                            "Sponsored • Ad"
+                        },
                         color = accentColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
                 Text(
-                    text = if (decision.nonPersonalizedOnly) "Non-personalized" else "AdMob",
+                    text = when (slotState) {
+                        AdBannerSlotState.UNAVAILABLE -> "Ad unavailable"
+                        AdBannerSlotState.LOADING, AdBannerSlotState.LOADED -> {
+                            if (nonPersonalizedOnly) "Non-personalized" else "AdMob"
+                        }
+                    },
                     color = secondaryTextColor,
-                    fontSize = 10.sp
+                    fontSize = 10.sp,
+                    maxLines = 1
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            val adView = remember(adUnitId, decision.nonPersonalizedOnly) {
-                AdView(context).apply {
-                    setAdSize(AdSize.BANNER)
-                    this.adUnitId = adUnitId
-                    adListener = object : AdListener() {
-                        override fun onAdImpression() {
-                            adManager.recordAdImpression(surface)
-                        }
-
-                        override fun onAdClicked() {
-                            adManager.recordAdClick(surface)
-                        }
-                    }
-                    loadAd(adManager.buildAdRequest(decision.nonPersonalizedOnly))
-                }
-            }
-
-            DisposableEffect(adView) {
-                onDispose { adView.destroy() }
-            }
-
-            AndroidView(
-                factory = { adView },
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-            )
+                    .height(50.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                adSlotContent()
+
+                if (slotState == AdBannerSlotState.UNAVAILABLE) {
+                    Text(
+                        text = "Sponsored slot unavailable right now",
+                        color = secondaryTextColor,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Upgrade to Plus or Pro for an ad-free ZeroTrace experience.",
                 color = primaryTextColor.copy(alpha = 0.72f),
-                fontSize = 10.5.sp
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

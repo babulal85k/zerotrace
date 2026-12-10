@@ -3,8 +3,9 @@ package com.connect.chat.data.local
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper
+import com.connect.chat.data.local.models.BotType
 import com.connect.chat.data.local.models.CallDirection
 import com.connect.chat.data.local.models.CallRecord
 import com.connect.chat.data.local.models.CallType
@@ -12,11 +13,21 @@ import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.DiscoverabilityVisibility
+import com.connect.chat.data.local.models.GroupBotMember
+import com.connect.chat.data.local.models.GroupDetailsPayload
+import com.connect.chat.data.local.models.GroupInfo
+import com.connect.chat.data.local.models.GroupMember
+import com.connect.chat.data.local.models.GroupNotificationPref
+import com.connect.chat.data.local.models.GroupPermissionLevel
+import com.connect.chat.data.local.models.GroupPinnedMessage
+import com.connect.chat.data.local.models.GroupRole
+import com.connect.chat.data.local.models.GroupSettings
 import com.connect.chat.data.local.models.InvitationRecord
 import com.connect.chat.data.local.models.InviteMethod
 import com.connect.chat.data.local.models.InviteRedemptionEvent
 import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.data.local.models.Message
+import com.connect.chat.data.local.models.MessageReaction
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StatusItem
@@ -40,28 +51,90 @@ import java.util.UUID
 class ConnectDatabase(
     private val context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    dbName: String = DATABASE_NAME
-) : SQLiteOpenHelper(context, dbName, null, DATABASE_VERSION) {
+    private val dbName: String = DATABASE_NAME,
+    private val keyManager: DatabaseKeyManager = DatabaseKeyManager.default(context)
+) {
+
+    private val openLock = Any()
+
+    @Volatile
+    private var openHelper: SQLiteOpenHelper? = null
+
+    @Volatile
+    private var activeKeyLiteral: ByteArray? = null
 
     private val _dbChangeTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
     val dbChangeTrigger = _dbChangeTrigger.asSharedFlow()
 
+    val readableDatabase: SQLiteDatabase
+        get() = getOrCreateOpenHelper().readableDatabase
+
+    val writableDatabase: SQLiteDatabase
+        get() = getOrCreateOpenHelper().writableDatabase
+
+    fun close() {
+        synchronized(openLock) {
+            runCatching { openHelper?.close() }
+            openHelper = null
+            DatabaseKeyManager.zeroBytes(activeKeyLiteral)
+            activeKeyLiteral = null
+        }
+    }
+
+    private fun getOrCreateOpenHelper(): SQLiteOpenHelper {
+        openHelper?.let { return it }
+        return synchronized(openLock) {
+            openHelper?.let { return@synchronized it }
+            val keyLiteral = DatabaseMigrationManager.ensureEncryptedDatabaseReady(
+                context = context,
+                dbName = dbName,
+                keyManager = keyManager
+            )
+            val helper = object : SQLiteOpenHelper(
+                context,
+                dbName,
+                keyLiteral,
+                null,
+                DATABASE_VERSION,
+                0,
+                DatabaseMigrationManager.nonDestructiveErrorHandler,
+                null,
+                true
+            ) {
+                override fun onCreate(db: SQLiteDatabase) {
+                    this@ConnectDatabase.onCreate(db)
+                }
+
+                override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    this@ConnectDatabase.onUpgrade(db, oldVersion, newVersion)
+                }
+            }
+            activeKeyLiteral = keyLiteral
+            openHelper = helper
+            helper
+        }
+    }
+
     companion object {
         const val DATABASE_NAME = "connect_device_vault.db"
-        const val DATABASE_VERSION = 8
+        const val DATABASE_VERSION = 12
 
         private const val TABLE_USERS = "users"
         private const val TABLE_CONTACTS = "contacts"
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
+        private const val TABLE_MESSAGE_REACTIONS = "message_reactions"
         private const val TABLE_CALL_RECORDS = "call_records"
         private const val TABLE_STATUSES = "statuses"
         private const val TABLE_VAULT_FILES = "vault_files"
         private const val TABLE_INVITATIONS = "invitations"
         private const val TABLE_INVITE_REDEMPTIONS = "invite_redemptions"
+        private const val TABLE_LOCAL_GROUPS = "local_groups"
+        private const val TABLE_LOCAL_GROUP_MEMBERS = "local_group_members"
+        private const val TABLE_GROUP_PINNED_MESSAGES = "group_pinned_messages"
     }
 
-    override fun onCreate(db: SQLiteDatabase) {
+    private fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
             CREATE TABLE $TABLE_USERS (
@@ -95,7 +168,8 @@ class ConnectDatabase(
                 lastSeen INTEGER NOT NULL,
                 isOnline INTEGER NOT NULL DEFAULT 0,
                 isSaved INTEGER NOT NULL DEFAULT 1,
-                isBlocked INTEGER NOT NULL DEFAULT 0
+                isBlocked INTEGER NOT NULL DEFAULT 0,
+                isFavorite INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -113,6 +187,15 @@ class ConnectDatabase(
                 isLocked INTEGER NOT NULL DEFAULT 0,
                 isMuted INTEGER NOT NULL DEFAULT 0,
                 lastMessageStatus TEXT NOT NULL DEFAULT 'READ',
+                isGroup INTEGER NOT NULL DEFAULT 0,
+                groupId TEXT,
+                myGroupRole TEXT,
+                memberCount INTEGER NOT NULL DEFAULT 0,
+                botsEnabled INTEGER NOT NULL DEFAULT 1,
+                groupCategory TEXT NOT NULL DEFAULT 'GENERAL',
+                groupDescription TEXT NOT NULL DEFAULT '',
+                notificationPref TEXT NOT NULL DEFAULT 'ALL',
+                pinnedMessageId TEXT,
                 FOREIGN KEY (contactId) REFERENCES $TABLE_CONTACTS(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -135,7 +218,38 @@ class ConnectDatabase(
                 mediaMimeType TEXT,
                 mediaSizeBytes INTEGER,
                 isDeviceOnly INTEGER NOT NULL DEFAULT 1,
+                replyToMessageId TEXT,
+                replySenderName TEXT,
+                replyPreview TEXT,
+                replyType TEXT,
+                editedAt INTEGER,
+                isForwarded INTEGER NOT NULL DEFAULT 0,
+                forwardedFromName TEXT,
+                isPinned INTEGER NOT NULL DEFAULT 0,
+                pinnedAt INTEGER,
+                senderType TEXT NOT NULL DEFAULT 'HUMAN',
+                botId TEXT,
+                botOwnerAdminId TEXT,
+                senderDisplayName TEXT,
+                isAnnouncement INTEGER NOT NULL DEFAULT 0,
+                acknowledgedByCount INTEGER NOT NULL DEFAULT 0,
+                hasAcknowledged INTEGER NOT NULL DEFAULT 0,
+                groupId TEXT,
                 FOREIGN KEY (conversationId) REFERENCES $TABLE_CONVERSATIONS(id) ON DELETE CASCADE
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_MESSAGE_REACTIONS (
+                messageId TEXT NOT NULL,
+                conversationId TEXT NOT NULL,
+                reactorId TEXT NOT NULL,
+                reactorName TEXT NOT NULL DEFAULT '',
+                emoji TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                PRIMARY KEY (messageId, reactorId)
             )
             """.trimIndent()
         )
@@ -150,7 +264,11 @@ class ConnectDatabase(
                 callType TEXT NOT NULL,
                 direction TEXT NOT NULL,
                 timestamp INTEGER NOT NULL,
-                durationSeconds INTEGER NOT NULL DEFAULT 0
+                durationSeconds INTEGER NOT NULL DEFAULT 0,
+                isGroup INTEGER NOT NULL DEFAULT 0,
+                groupId TEXT,
+                participantCount INTEGER NOT NULL DEFAULT 1,
+                callStatus TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -232,16 +350,84 @@ class ConnectDatabase(
             """.trimIndent()
         )
 
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_LOCAL_GROUPS (
+                groupId TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'GENERAL',
+                avatarUrl TEXT NOT NULL DEFAULT '',
+                ownerUid TEXT NOT NULL DEFAULT '',
+                memberCount INTEGER NOT NULL DEFAULT 1,
+                botCount INTEGER NOT NULL DEFAULT 0,
+                botsEnabled INTEGER NOT NULL DEFAULT 1,
+                requireJoinApproval INTEGER NOT NULL DEFAULT 0,
+                whoCanSendMessages TEXT NOT NULL DEFAULT 'ALL_MEMBERS',
+                whoCanAddMembers TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                whoCanEditInfo TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                whoCanInvite TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                whoCanPinAnnouncements TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                myRole TEXT NOT NULL DEFAULT 'MEMBER',
+                notificationPref TEXT NOT NULL DEFAULT 'ALL',
+                lastMessageText TEXT NOT NULL DEFAULT '',
+                lastMessageAt INTEGER NOT NULL DEFAULT 0,
+                pinnedMessageId TEXT NOT NULL DEFAULT '',
+                draftText TEXT NOT NULL DEFAULT '',
+                createdAt INTEGER NOT NULL DEFAULT 0,
+                updatedAt INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_LOCAL_GROUP_MEMBERS (
+                groupId TEXT NOT NULL,
+                uid TEXT NOT NULL,
+                displayName TEXT NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                avatarSeed TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'MEMBER',
+                isBot INTEGER NOT NULL DEFAULT 0,
+                botType TEXT NOT NULL DEFAULT '',
+                ownerAdminId TEXT NOT NULL DEFAULT '',
+                joinedAt INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (groupId, uid)
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_GROUP_PINNED_MESSAGES (
+                groupId TEXT NOT NULL,
+                messageId TEXT NOT NULL,
+                pinnedBy TEXT NOT NULL DEFAULT '',
+                pinnedByName TEXT NOT NULL DEFAULT '',
+                senderName TEXT NOT NULL DEFAULT '',
+                previewText TEXT NOT NULL DEFAULT '',
+                pinnedAt INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (groupId, messageId)
+            )
+            """.trimIndent()
+        )
+
         // Create indexes for fast lookup
         db.execSQL("CREATE INDEX idx_messages_conversation ON $TABLE_MESSAGES (conversationId, timestamp)")
+        db.execSQL("CREATE INDEX idx_messages_pinned ON $TABLE_MESSAGES (conversationId, isPinned, pinnedAt DESC)")
+        db.execSQL("CREATE INDEX idx_reactions_conv ON $TABLE_MESSAGE_REACTIONS (conversationId, messageId)")
         db.execSQL("CREATE INDEX idx_conversations_timestamp ON $TABLE_CONVERSATIONS (lastMessageTimestamp DESC)")
         db.execSQL("CREATE INDEX idx_statuses_expires ON $TABLE_STATUSES (expiresAt, timestamp DESC)")
         db.execSQL("CREATE INDEX idx_vault_created ON $TABLE_VAULT_FILES (createdAt DESC)")
         db.execSQL("CREATE INDEX idx_invitations_created ON $TABLE_INVITATIONS (inviterUid, createdAt DESC)")
         db.execSQL("CREATE INDEX idx_invite_redemptions ON $TABLE_INVITE_REDEMPTIONS (inviteId, acceptedAt DESC)")
+        db.execSQL("CREATE INDEX idx_local_groups_updated ON $TABLE_LOCAL_GROUPS (lastMessageAt DESC, updatedAt DESC)")
+        db.execSQL("CREATE INDEX idx_call_records_timestamp ON $TABLE_CALL_RECORDS (timestamp DESC)")
+        db.execSQL("CREATE INDEX idx_call_records_group ON $TABLE_CALL_RECORDS (isGroup, groupId, timestamp DESC)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+    private fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN email TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE $TABLE_USERS ADD COLUMN phoneNumber TEXT NOT NULL DEFAULT ''")
@@ -349,6 +535,145 @@ class ConnectDatabase(
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_invitations_created ON $TABLE_INVITATIONS (inviterUid, createdAt DESC)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_invite_redemptions ON $TABLE_INVITE_REDEMPTIONS (inviteId, acceptedAt DESC)")
+        }
+        if (oldVersion < 9) {
+            ensureColumnExists(db, TABLE_CONTACTS, "isFavorite", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_MESSAGES, "replyToMessageId", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "replySenderName", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "replyPreview", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "replyType", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "editedAt", "INTEGER")
+            ensureColumnExists(db, TABLE_MESSAGES, "isForwarded", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_MESSAGES, "forwardedFromName", "TEXT")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_MESSAGE_REACTIONS (
+                    messageId TEXT NOT NULL,
+                    conversationId TEXT NOT NULL,
+                    reactorId TEXT NOT NULL,
+                    reactorName TEXT NOT NULL DEFAULT '',
+                    emoji TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    PRIMARY KEY (messageId, reactorId)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_reactions_conv ON $TABLE_MESSAGE_REACTIONS (conversationId, messageId)")
+        }
+        if (oldVersion < 10) {
+            ensureColumnExists(db, TABLE_MESSAGES, "isPinned", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_MESSAGES, "pinnedAt", "INTEGER")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_pinned ON $TABLE_MESSAGES (conversationId, isPinned, pinnedAt DESC)")
+        }
+        if (oldVersion < 11) {
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "isGroup", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "groupId", "TEXT")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "myGroupRole", "TEXT")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "memberCount", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "botsEnabled", "INTEGER NOT NULL DEFAULT 1")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "groupCategory", "TEXT NOT NULL DEFAULT 'GENERAL'")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "groupDescription", "TEXT NOT NULL DEFAULT ''")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "notificationPref", "TEXT NOT NULL DEFAULT 'ALL'")
+            ensureColumnExists(db, TABLE_CONVERSATIONS, "pinnedMessageId", "TEXT")
+
+            ensureColumnExists(db, TABLE_MESSAGES, "senderType", "TEXT NOT NULL DEFAULT 'HUMAN'")
+            ensureColumnExists(db, TABLE_MESSAGES, "botId", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "botOwnerAdminId", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "senderDisplayName", "TEXT")
+            ensureColumnExists(db, TABLE_MESSAGES, "isAnnouncement", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_MESSAGES, "acknowledgedByCount", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_MESSAGES, "hasAcknowledged", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_MESSAGES, "groupId", "TEXT")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_LOCAL_GROUPS (
+                    groupId TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'GENERAL',
+                    avatarUrl TEXT NOT NULL DEFAULT '',
+                    ownerUid TEXT NOT NULL DEFAULT '',
+                    memberCount INTEGER NOT NULL DEFAULT 1,
+                    botCount INTEGER NOT NULL DEFAULT 0,
+                    botsEnabled INTEGER NOT NULL DEFAULT 1,
+                    requireJoinApproval INTEGER NOT NULL DEFAULT 0,
+                    whoCanSendMessages TEXT NOT NULL DEFAULT 'ALL_MEMBERS',
+                    whoCanAddMembers TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                    whoCanEditInfo TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                    whoCanInvite TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                    whoCanPinAnnouncements TEXT NOT NULL DEFAULT 'ADMINS_ONLY',
+                    myRole TEXT NOT NULL DEFAULT 'MEMBER',
+                    notificationPref TEXT NOT NULL DEFAULT 'ALL',
+                    lastMessageText TEXT NOT NULL DEFAULT '',
+                    lastMessageAt INTEGER NOT NULL DEFAULT 0,
+                    pinnedMessageId TEXT NOT NULL DEFAULT '',
+                    draftText TEXT NOT NULL DEFAULT '',
+                    createdAt INTEGER NOT NULL DEFAULT 0,
+                    updatedAt INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_LOCAL_GROUP_MEMBERS (
+                    groupId TEXT NOT NULL,
+                    uid TEXT NOT NULL,
+                    displayName TEXT NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    avatarSeed TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'MEMBER',
+                    isBot INTEGER NOT NULL DEFAULT 0,
+                    botType TEXT NOT NULL DEFAULT '',
+                    ownerAdminId TEXT NOT NULL DEFAULT '',
+                    joinedAt INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (groupId, uid)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_GROUP_PINNED_MESSAGES (
+                    groupId TEXT NOT NULL,
+                    messageId TEXT NOT NULL,
+                    pinnedBy TEXT NOT NULL DEFAULT '',
+                    pinnedByName TEXT NOT NULL DEFAULT '',
+                    senderName TEXT NOT NULL DEFAULT '',
+                    previewText TEXT NOT NULL DEFAULT '',
+                    pinnedAt INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (groupId, messageId)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_local_groups_updated ON $TABLE_LOCAL_GROUPS (lastMessageAt DESC, updatedAt DESC)")
+        }
+        if (oldVersion < 12) {
+            ensureColumnExists(db, TABLE_CALL_RECORDS, "isGroup", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumnExists(db, TABLE_CALL_RECORDS, "groupId", "TEXT")
+            ensureColumnExists(db, TABLE_CALL_RECORDS, "participantCount", "INTEGER NOT NULL DEFAULT 1")
+            ensureColumnExists(db, TABLE_CALL_RECORDS, "callStatus", "TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_call_records_timestamp ON $TABLE_CALL_RECORDS (timestamp DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_call_records_group ON $TABLE_CALL_RECORDS (isGroup, groupId, timestamp DESC)")
+        }
+    }
+
+    private fun ensureColumnExists(
+        db: SQLiteDatabase,
+        tableName: String,
+        columnName: String,
+        columnDefinition: String
+    ) {
+        val existingColumns = HashSet<String>()
+        db.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    existingColumns.add(cursor.getString(nameIdx))
+                }
+            }
+        }
+        if (columnName !in existingColumns) {
+            db.execSQL("ALTER TABLE $tableName ADD COLUMN $columnName $columnDefinition")
         }
     }
 
@@ -474,8 +799,18 @@ class ConnectDatabase(
             put("isOnline", if (contact.isOnline) 1 else 0)
             put("isSaved", if (contact.isSaved) 1 else 0)
             put("isBlocked", if (contact.isBlocked) 1 else 0)
+            put("isFavorite", if (contact.isFavorite) 1 else 0)
         }
         db.insertWithOnConflict(TABLE_CONTACTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
+    suspend fun setContactFavorite(contactId: String, favorite: Boolean): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("isFavorite", if (favorite) 1 else 0)
+        }
+        db.update(TABLE_CONTACTS, values, "id = ?", arrayOf(contactId))
         notifyChanged()
     }
 
@@ -525,7 +860,8 @@ class ConnectDatabase(
         lastSeen = it.getLong(it.getColumnIndexOrThrow("lastSeen")),
         isOnline = it.getInt(it.getColumnIndexOrThrow("isOnline")) == 1,
         isSaved = it.getInt(it.getColumnIndexOrThrow("isSaved")) == 1,
-        isBlocked = runCatching { it.getInt(it.getColumnIndexOrThrow("isBlocked")) == 1 }.getOrDefault(false)
+        isBlocked = runCatching { it.getInt(it.getColumnIndexOrThrow("isBlocked")) == 1 }.getOrDefault(false),
+        isFavorite = runCatching { it.getInt(it.getColumnIndexOrThrow("isFavorite")) == 1 }.getOrDefault(false)
     )
 
     suspend fun deleteContact(contactId: String): Unit = withContext(ioDispatcher) {
@@ -535,6 +871,7 @@ class ConnectDatabase(
             while (c.moveToNext()) convIds.add(c.getString(0))
         }
         convIds.forEach { convId ->
+            db.delete(TABLE_MESSAGE_REACTIONS, "conversationId = ?", arrayOf(convId))
             db.delete(TABLE_MESSAGES, "conversationId = ?", arrayOf(convId))
         }
         db.delete(TABLE_CONVERSATIONS, "contactId = ?", arrayOf(contactId))
@@ -552,16 +889,32 @@ class ConnectDatabase(
         val query = """
             SELECT c.id, c.contactId, c.lastMessage, c.lastMessageTimestamp, c.unreadCount, 
                    c.isPinned, c.isArchived, c.isLocked, c.isMuted, c.lastMessageStatus,
-                   ct.name as contactName, ct.phoneOrHandle as contactPhone, ct.avatarSeed as contactAvatar, 
-                   ct.isOnline as contactIsOnline
+                   c.isGroup, c.groupId, c.myGroupRole, c.memberCount, c.botsEnabled,
+                   c.groupCategory, c.groupDescription, c.notificationPref, c.pinnedMessageId,
+                   COALESCE(lg.name, ct.name, 'ZeroTrace Chat') as contactName,
+                   COALESCE(lg.category, ct.phoneOrHandle, '') as contactPhone,
+                   COALESCE(lg.avatarUrl, ct.avatarSeed, c.id) as contactAvatar,
+                   COALESCE(ct.isOnline, 0) as contactIsOnline
             FROM $TABLE_CONVERSATIONS c
-            INNER JOIN $TABLE_CONTACTS ct ON c.contactId = ct.id
+            LEFT JOIN $TABLE_CONTACTS ct ON c.contactId = ct.id
+            LEFT JOIN $TABLE_LOCAL_GROUPS lg ON c.groupId = lg.groupId
+            WHERE c.isGroup = 1 OR ct.id IS NOT NULL
             ORDER BY c.isPinned DESC, c.lastMessageTimestamp DESC
         """.trimIndent()
 
         val cursor = db.rawQuery(query, null)
         cursor.use {
             while (it.moveToNext()) {
+                val isGroupCol = it.getColumnIndex("isGroup")
+                val groupIdCol = it.getColumnIndex("groupId")
+                val myRoleCol = it.getColumnIndex("myGroupRole")
+                val memberCountCol = it.getColumnIndex("memberCount")
+                val botsEnabledCol = it.getColumnIndex("botsEnabled")
+                val groupCategoryCol = it.getColumnIndex("groupCategory")
+                val groupDescCol = it.getColumnIndex("groupDescription")
+                val notifPrefCol = it.getColumnIndex("notificationPref")
+                val pinnedMsgCol = it.getColumnIndex("pinnedMessageId")
+
                 list.add(
                     Conversation(
                         id = it.getString(it.getColumnIndexOrThrow("id")),
@@ -581,7 +934,16 @@ class ConnectDatabase(
                             MessageStatus.valueOf(it.getString(it.getColumnIndexOrThrow("lastMessageStatus")))
                         } catch (e: Exception) {
                             MessageStatus.READ
-                        }
+                        },
+                        isGroup = isGroupCol >= 0 && it.getInt(isGroupCol) == 1,
+                        groupId = if (groupIdCol >= 0 && !it.isNull(groupIdCol)) it.getString(groupIdCol) else null,
+                        myGroupRole = if (myRoleCol >= 0 && !it.isNull(myRoleCol)) it.getString(myRoleCol) else null,
+                        memberCount = if (memberCountCol >= 0 && !it.isNull(memberCountCol)) it.getInt(memberCountCol) else 0,
+                        botsEnabled = if (botsEnabledCol >= 0 && !it.isNull(botsEnabledCol)) it.getInt(botsEnabledCol) == 1 else true,
+                        groupCategory = if (groupCategoryCol >= 0 && !it.isNull(groupCategoryCol)) it.getString(groupCategoryCol) else "GENERAL",
+                        groupDescription = if (groupDescCol >= 0 && !it.isNull(groupDescCol)) it.getString(groupDescCol) else "",
+                        notificationPref = if (notifPrefCol >= 0 && !it.isNull(notifPrefCol)) it.getString(notifPrefCol) else "ALL",
+                        pinnedMessageId = if (pinnedMsgCol >= 0 && !it.isNull(pinnedMsgCol)) it.getString(pinnedMsgCol) else null
                     )
                 )
             }
@@ -694,12 +1056,72 @@ class ConnectDatabase(
 
     suspend fun deleteConversation(conversationId: String): Unit = withContext(ioDispatcher) {
         val db = writableDatabase
+        db.delete(TABLE_MESSAGE_REACTIONS, "conversationId = ?", arrayOf(conversationId))
         db.delete(TABLE_MESSAGES, "conversationId = ?", arrayOf(conversationId))
         db.delete(TABLE_CONVERSATIONS, "id = ?", arrayOf(conversationId))
         notifyChanged()
     }
 
     // --- Messages (Device Only) ---
+
+    private fun cursorToMessage(it: Cursor): Message {
+        val durIdx = it.getColumnIndexOrThrow("mediaDurationSeconds")
+        val sizeIdx = it.getColumnIndexOrThrow("mediaSizeBytes")
+        val replyTypeIdx = it.getColumnIndex("replyType")
+        val editedAtIdx = it.getColumnIndex("editedAt")
+        val replyIdIdx = it.getColumnIndex("replyToMessageId")
+        val replySenderIdx = it.getColumnIndex("replySenderName")
+        val replyPreviewIdx = it.getColumnIndex("replyPreview")
+        val isForwardedIdx = it.getColumnIndex("isForwarded")
+        val forwardedFromIdx = it.getColumnIndex("forwardedFromName")
+        val isPinnedIdx = it.getColumnIndex("isPinned")
+        val pinnedAtIdx = it.getColumnIndex("pinnedAt")
+        val senderTypeIdx = it.getColumnIndex("senderType")
+        val botIdIdx = it.getColumnIndex("botId")
+        val botOwnerIdx = it.getColumnIndex("botOwnerAdminId")
+        val senderDispIdx = it.getColumnIndex("senderDisplayName")
+        val isAnnIdx = it.getColumnIndex("isAnnouncement")
+        val ackCountIdx = it.getColumnIndex("acknowledgedByCount")
+        val hasAckIdx = it.getColumnIndex("hasAcknowledged")
+        val groupIdIdx = it.getColumnIndex("groupId")
+
+        val replyTypeRaw = if (replyTypeIdx >= 0 && !it.isNull(replyTypeIdx)) it.getString(replyTypeIdx) else null
+        return Message(
+            id = it.getString(it.getColumnIndexOrThrow("id")),
+            conversationId = it.getString(it.getColumnIndexOrThrow("conversationId")),
+            senderId = it.getString(it.getColumnIndexOrThrow("senderId")),
+            receiverId = it.getString(it.getColumnIndexOrThrow("receiverId")),
+            content = it.getString(it.getColumnIndexOrThrow("content")),
+            type = runCatching { MessageType.valueOf(it.getString(it.getColumnIndexOrThrow("type"))) }
+                .getOrDefault(MessageType.TEXT),
+            status = runCatching { MessageStatus.valueOf(it.getString(it.getColumnIndexOrThrow("status"))) }
+                .getOrDefault(MessageStatus.SENT),
+            timestamp = it.getLong(it.getColumnIndexOrThrow("timestamp")),
+            mediaDurationSeconds = if (it.isNull(durIdx)) null else it.getInt(durIdx),
+            mediaLocalPath = it.getString(it.getColumnIndexOrThrow("mediaLocalPath")),
+            mediaFileName = it.getString(it.getColumnIndexOrThrow("mediaFileName")),
+            mediaMimeType = it.getString(it.getColumnIndexOrThrow("mediaMimeType")),
+            mediaSizeBytes = if (it.isNull(sizeIdx)) null else it.getLong(sizeIdx),
+            isDeviceOnly = it.getInt(it.getColumnIndexOrThrow("isDeviceOnly")) == 1,
+            replyToMessageId = if (replyIdIdx >= 0 && !it.isNull(replyIdIdx)) it.getString(replyIdIdx) else null,
+            replySenderName = if (replySenderIdx >= 0 && !it.isNull(replySenderIdx)) it.getString(replySenderIdx) else null,
+            replyPreview = if (replyPreviewIdx >= 0 && !it.isNull(replyPreviewIdx)) it.getString(replyPreviewIdx) else null,
+            replyType = replyTypeRaw?.let { raw -> runCatching { MessageType.valueOf(raw) }.getOrNull() },
+            editedAt = if (editedAtIdx >= 0 && !it.isNull(editedAtIdx)) it.getLong(editedAtIdx) else null,
+            isForwarded = if (isForwardedIdx >= 0 && !it.isNull(isForwardedIdx)) it.getInt(isForwardedIdx) == 1 else false,
+            forwardedFromName = if (forwardedFromIdx >= 0 && !it.isNull(forwardedFromIdx)) it.getString(forwardedFromIdx) else null,
+            isPinned = if (isPinnedIdx >= 0 && !it.isNull(isPinnedIdx)) it.getInt(isPinnedIdx) == 1 else false,
+            pinnedAt = if (pinnedAtIdx >= 0 && !it.isNull(pinnedAtIdx)) it.getLong(pinnedAtIdx) else null,
+            senderType = if (senderTypeIdx >= 0 && !it.isNull(senderTypeIdx)) it.getString(senderTypeIdx) else "HUMAN",
+            botId = if (botIdIdx >= 0 && !it.isNull(botIdIdx)) it.getString(botIdIdx) else null,
+            botOwnerAdminId = if (botOwnerIdx >= 0 && !it.isNull(botOwnerIdx)) it.getString(botOwnerIdx) else null,
+            senderDisplayName = if (senderDispIdx >= 0 && !it.isNull(senderDispIdx)) it.getString(senderDispIdx) else null,
+            isAnnouncement = if (isAnnIdx >= 0 && !it.isNull(isAnnIdx)) it.getInt(isAnnIdx) == 1 else false,
+            acknowledgedByCount = if (ackCountIdx >= 0 && !it.isNull(ackCountIdx)) it.getInt(ackCountIdx) else 0,
+            hasAcknowledged = if (hasAckIdx >= 0 && !it.isNull(hasAckIdx)) it.getInt(hasAckIdx) == 1 else false,
+            groupId = if (groupIdIdx >= 0 && !it.isNull(groupIdIdx)) it.getString(groupIdIdx) else null
+        )
+    }
 
     suspend fun getMessagesForConversation(conversationId: String): List<Message> = withContext(ioDispatcher) {
         val list = mutableListOf<Message>()
@@ -711,39 +1133,81 @@ class ConnectDatabase(
             arrayOf(conversationId),
             null,
             null,
-            "timestamp ASC"
+            "timestamp ASC, rowid ASC"
         )
         cursor.use {
             while (it.moveToNext()) {
-                list.add(
-                    Message(
-                        id = it.getString(it.getColumnIndexOrThrow("id")),
-                        conversationId = it.getString(it.getColumnIndexOrThrow("conversationId")),
-                        senderId = it.getString(it.getColumnIndexOrThrow("senderId")),
-                        receiverId = it.getString(it.getColumnIndexOrThrow("receiverId")),
-                        content = it.getString(it.getColumnIndexOrThrow("content")),
-                        type = try {
-                            MessageType.valueOf(it.getString(it.getColumnIndexOrThrow("type")))
-                        } catch (e: Exception) {
-                            MessageType.TEXT
-                        },
-                        status = try {
-                            MessageStatus.valueOf(it.getString(it.getColumnIndexOrThrow("status")))
-                        } catch (e: Exception) {
-                            MessageStatus.SENT
-                        },
-                        timestamp = it.getLong(it.getColumnIndexOrThrow("timestamp")),
-                        mediaDurationSeconds = if (it.isNull(it.getColumnIndexOrThrow("mediaDurationSeconds"))) null else it.getInt(it.getColumnIndexOrThrow("mediaDurationSeconds")),
-                        mediaLocalPath = it.getString(it.getColumnIndexOrThrow("mediaLocalPath")),
-                        mediaFileName = it.getString(it.getColumnIndexOrThrow("mediaFileName")),
-                        mediaMimeType = it.getString(it.getColumnIndexOrThrow("mediaMimeType")),
-                        mediaSizeBytes = if (it.isNull(it.getColumnIndexOrThrow("mediaSizeBytes"))) null else it.getLong(it.getColumnIndexOrThrow("mediaSizeBytes")),
-                        isDeviceOnly = it.getInt(it.getColumnIndexOrThrow("isDeviceOnly")) == 1
-                    )
-                )
+                list.add(cursorToMessage(it))
             }
         }
         list
+    }
+
+    /**
+     * Loads the latest [limit] messages for [conversationId] in chronological (ASC) order.
+     */
+    suspend fun getRecentMessagesForConversation(
+        conversationId: String,
+        limit: Int
+    ): List<Message> = withContext(ioDispatcher) {
+        val safeLimit = limit.coerceAtLeast(1)
+        val list = mutableListOf<Message>()
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT * FROM $TABLE_MESSAGES WHERE conversationId = ? ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+            arrayOf(conversationId, safeLimit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(cursorToMessage(cursor))
+            }
+        }
+        list.asReversed()
+    }
+
+    suspend fun getMessagesPage(
+        conversationId: String,
+        limit: Int,
+        offset: Int = 0
+    ): List<Message> = withContext(ioDispatcher) {
+        val safeLimit = limit.coerceAtLeast(1)
+        val safeOffset = offset.coerceAtLeast(0)
+        val list = mutableListOf<Message>()
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT * FROM $TABLE_MESSAGES WHERE conversationId = ? ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?",
+            arrayOf(conversationId, safeLimit.toString(), safeOffset.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                list.add(cursorToMessage(cursor))
+            }
+        }
+        list.asReversed()
+    }
+
+    suspend fun getMessageCount(conversationId: String): Int = withContext(ioDispatcher) {
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_MESSAGES WHERE conversationId = ?",
+            arrayOf(conversationId)
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
+    }
+
+    suspend fun getMessageById(messageId: String): Message? = withContext(ioDispatcher) {
+        val db = readableDatabase
+        db.query(
+            TABLE_MESSAGES,
+            null,
+            "id = ?",
+            arrayOf(messageId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursorToMessage(cursor) else null
+        }
     }
 
     suspend fun saveMessage(message: Message): Unit = withContext(ioDispatcher) {
@@ -763,6 +1227,23 @@ class ConnectDatabase(
             put("mediaMimeType", message.mediaMimeType)
             put("mediaSizeBytes", message.mediaSizeBytes)
             put("isDeviceOnly", if (message.isDeviceOnly) 1 else 0)
+            if (message.replyToMessageId != null) put("replyToMessageId", message.replyToMessageId) else putNull("replyToMessageId")
+            if (message.replySenderName != null) put("replySenderName", message.replySenderName) else putNull("replySenderName")
+            if (message.replyPreview != null) put("replyPreview", message.replyPreview) else putNull("replyPreview")
+            if (message.replyType != null) put("replyType", message.replyType.name) else putNull("replyType")
+            if (message.editedAt != null) put("editedAt", message.editedAt) else putNull("editedAt")
+            put("isForwarded", if (message.isForwarded) 1 else 0)
+            if (message.forwardedFromName != null) put("forwardedFromName", message.forwardedFromName) else putNull("forwardedFromName")
+            put("isPinned", if (message.isPinned) 1 else 0)
+            if (message.pinnedAt != null) put("pinnedAt", message.pinnedAt) else putNull("pinnedAt")
+            put("senderType", message.senderType)
+            if (message.botId != null) put("botId", message.botId) else putNull("botId")
+            if (message.botOwnerAdminId != null) put("botOwnerAdminId", message.botOwnerAdminId) else putNull("botOwnerAdminId")
+            if (message.senderDisplayName != null) put("senderDisplayName", message.senderDisplayName) else putNull("senderDisplayName")
+            put("isAnnouncement", if (message.isAnnouncement) 1 else 0)
+            put("acknowledgedByCount", message.acknowledgedByCount)
+            put("hasAcknowledged", if (message.hasAcknowledged) 1 else 0)
+            if (message.groupId != null) put("groupId", message.groupId) else putNull("groupId")
         }
         db.insertWithOnConflict(TABLE_MESSAGES, null, values, SQLiteDatabase.CONFLICT_REPLACE)
 
@@ -774,6 +1255,153 @@ class ConnectDatabase(
         }
         db.update(TABLE_CONVERSATIONS, convValues, "id = ?", arrayOf(message.conversationId))
         notifyChanged()
+    }
+
+    suspend fun editMessageContent(
+        messageId: String,
+        expectedSenderId: String,
+        newContent: String,
+        editedAt: Long
+    ): Message? = withContext(ioDispatcher) {
+        val db = writableDatabase
+        var updatedMsg: Message? = null
+        db.beginTransaction()
+        try {
+            val existing = db.query(
+                TABLE_MESSAGES,
+                null,
+                "id = ?",
+                arrayOf(messageId),
+                null,
+                null,
+                null,
+                "1"
+            ).use { if (it.moveToFirst()) cursorToMessage(it) else null }
+
+            if (existing != null && existing.senderId == expectedSenderId && existing.type == MessageType.TEXT) {
+                val values = ContentValues().apply {
+                    put("content", newContent)
+                    put("editedAt", editedAt)
+                }
+                val rows = db.update(TABLE_MESSAGES, values, "id = ? AND senderId = ?", arrayOf(messageId, expectedSenderId))
+                if (rows > 0) {
+                    updatedMsg = existing.copy(content = newContent, editedAt = editedAt)
+                    refreshConversationSnippet(db, existing.conversationId)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (updatedMsg != null) {
+            notifyChanged()
+        }
+        updatedMsg
+    }
+
+    suspend fun setMessagePinned(
+        messageId: String,
+        conversationId: String,
+        pinned: Boolean,
+        pinnedAt: Long? = if (pinned) System.currentTimeMillis() else null
+    ): Boolean = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("isPinned", if (pinned) 1 else 0)
+            if (pinned && pinnedAt != null) put("pinnedAt", pinnedAt) else putNull("pinnedAt")
+        }
+        val rows = db.update(
+            TABLE_MESSAGES,
+            values,
+            "id = ? AND conversationId = ?",
+            arrayOf(messageId, conversationId)
+        )
+        if (rows > 0) {
+            notifyChanged()
+            true
+        } else {
+            false
+        }
+    }
+
+    // --- Message Reactions ---
+
+    suspend fun getReactionsForConversation(conversationId: String): Map<String, List<MessageReaction>> = withContext(ioDispatcher) {
+        val grouped = LinkedHashMap<String, MutableList<MessageReaction>>()
+        val db = readableDatabase
+        db.query(
+            TABLE_MESSAGE_REACTIONS,
+            null,
+            "conversationId = ?",
+            arrayOf(conversationId),
+            null,
+            null,
+            "timestamp ASC"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val reaction = MessageReaction(
+                    messageId = cursor.getString(cursor.getColumnIndexOrThrow("messageId")),
+                    conversationId = cursor.getString(cursor.getColumnIndexOrThrow("conversationId")),
+                    reactorId = cursor.getString(cursor.getColumnIndexOrThrow("reactorId")),
+                    reactorName = cursor.getString(cursor.getColumnIndexOrThrow("reactorName")),
+                    emoji = cursor.getString(cursor.getColumnIndexOrThrow("emoji")),
+                    timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp"))
+                )
+                grouped.getOrPut(reaction.messageId) { mutableListOf() }.add(reaction)
+            }
+        }
+        grouped
+    }
+
+    suspend fun getReaction(messageId: String, reactorId: String): MessageReaction? = withContext(ioDispatcher) {
+        val db = readableDatabase
+        db.query(
+            TABLE_MESSAGE_REACTIONS,
+            null,
+            "messageId = ? AND reactorId = ?",
+            arrayOf(messageId, reactorId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                MessageReaction(
+                    messageId = cursor.getString(cursor.getColumnIndexOrThrow("messageId")),
+                    conversationId = cursor.getString(cursor.getColumnIndexOrThrow("conversationId")),
+                    reactorId = cursor.getString(cursor.getColumnIndexOrThrow("reactorId")),
+                    reactorName = cursor.getString(cursor.getColumnIndexOrThrow("reactorName")),
+                    emoji = cursor.getString(cursor.getColumnIndexOrThrow("emoji")),
+                    timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp"))
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    suspend fun upsertReaction(reaction: MessageReaction): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("messageId", reaction.messageId)
+            put("conversationId", reaction.conversationId)
+            put("reactorId", reaction.reactorId)
+            put("reactorName", reaction.reactorName)
+            put("emoji", reaction.emoji)
+            put("timestamp", reaction.timestamp)
+        }
+        db.insertWithOnConflict(TABLE_MESSAGE_REACTIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
+    suspend fun removeReaction(messageId: String, reactorId: String): MessageReaction? = withContext(ioDispatcher) {
+        val previous = getReaction(messageId, reactorId)
+        val db = writableDatabase
+        val rows = db.delete(TABLE_MESSAGE_REACTIONS, "messageId = ? AND reactorId = ?", arrayOf(messageId, reactorId))
+        if (rows > 0) {
+            notifyChanged()
+        }
+        previous
     }
 
     private fun statusRank(status: MessageStatus): Int = when (status) {
@@ -952,6 +1580,7 @@ class ConnectDatabase(
                 LocalMediaManager.deleteLocalVaultFile(context, c.getString(0))
             }
         }
+        db.delete(TABLE_MESSAGE_REACTIONS, "messageId = ?", arrayOf(messageId))
         db.delete(TABLE_MESSAGES, "id = ?", arrayOf(messageId))
         refreshConversationSnippet(db, conversationId)
         notifyChanged()
@@ -983,6 +1612,7 @@ class ConnectDatabase(
         val convId = conversationId
         if (matchesSender && convId != null) {
             LocalMediaManager.deleteLocalVaultFile(context, mediaPath)
+            db.delete(TABLE_MESSAGE_REACTIONS, "messageId = ?", arrayOf(targetMessageId))
             db.delete(TABLE_MESSAGES, "id = ?", arrayOf(targetMessageId))
             refreshConversationSnippet(db, convId)
             notifyChanged()
@@ -1023,6 +1653,10 @@ class ConnectDatabase(
         val db = readableDatabase
         val cursor = db.query(TABLE_CALL_RECORDS, null, null, null, null, null, "timestamp DESC")
         cursor.use {
+            val isGroupIdx = it.getColumnIndex("isGroup")
+            val groupIdIdx = it.getColumnIndex("groupId")
+            val partCountIdx = it.getColumnIndex("participantCount")
+            val callStatusIdx = it.getColumnIndex("callStatus")
             while (it.moveToNext()) {
                 list.add(
                     CallRecord(
@@ -1041,7 +1675,11 @@ class ConnectDatabase(
                             CallDirection.INCOMING
                         },
                         timestamp = it.getLong(it.getColumnIndexOrThrow("timestamp")),
-                        durationSeconds = it.getInt(it.getColumnIndexOrThrow("durationSeconds"))
+                        durationSeconds = it.getInt(it.getColumnIndexOrThrow("durationSeconds")),
+                        isGroup = if (isGroupIdx >= 0 && !it.isNull(isGroupIdx)) it.getInt(isGroupIdx) == 1 else false,
+                        groupId = if (groupIdIdx >= 0 && !it.isNull(groupIdIdx)) it.getString(groupIdIdx) else null,
+                        participantCount = if (partCountIdx >= 0 && !it.isNull(partCountIdx)) it.getInt(partCountIdx) else 1,
+                        callStatus = if (callStatusIdx >= 0 && !it.isNull(callStatusIdx)) it.getString(callStatusIdx) else ""
                     )
                 )
             }
@@ -1060,6 +1698,10 @@ class ConnectDatabase(
             put("direction", record.direction.name)
             put("timestamp", record.timestamp)
             put("durationSeconds", record.durationSeconds)
+            put("isGroup", if (record.isGroup) 1 else 0)
+            if (record.groupId != null) put("groupId", record.groupId) else putNull("groupId")
+            put("participantCount", record.participantCount)
+            put("callStatus", record.callStatus)
         }
         db.insertWithOnConflict(TABLE_CALL_RECORDS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
         notifyChanged()
@@ -1257,24 +1899,7 @@ class ConnectDatabase(
             while (cursor.moveToNext()) {
                 val path = cursor.getString(cursor.getColumnIndexOrThrow("mediaLocalPath"))
                 if (!path.isNullOrBlank() && java.io.File(path).exists()) {
-                    list.add(
-                        Message(
-                            id = cursor.getString(cursor.getColumnIndexOrThrow("id")),
-                            conversationId = cursor.getString(cursor.getColumnIndexOrThrow("conversationId")),
-                            senderId = cursor.getString(cursor.getColumnIndexOrThrow("senderId")),
-                            receiverId = cursor.getString(cursor.getColumnIndexOrThrow("receiverId")),
-                            content = cursor.getString(cursor.getColumnIndexOrThrow("content")),
-                            type = runCatching { MessageType.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("type"))) }.getOrDefault(MessageType.FILE),
-                            status = runCatching { MessageStatus.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("status"))) }.getOrDefault(MessageStatus.SENT),
-                            timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp")),
-                            mediaDurationSeconds = if (cursor.isNull(cursor.getColumnIndexOrThrow("mediaDurationSeconds"))) null else cursor.getInt(cursor.getColumnIndexOrThrow("mediaDurationSeconds")),
-                            mediaLocalPath = path,
-                            mediaFileName = cursor.getString(cursor.getColumnIndexOrThrow("mediaFileName")),
-                            mediaMimeType = cursor.getString(cursor.getColumnIndexOrThrow("mediaMimeType")),
-                            mediaSizeBytes = if (cursor.isNull(cursor.getColumnIndexOrThrow("mediaSizeBytes"))) null else cursor.getLong(cursor.getColumnIndexOrThrow("mediaSizeBytes")),
-                            isDeviceOnly = cursor.getInt(cursor.getColumnIndexOrThrow("isDeviceOnly")) == 1
-                        )
-                    )
+                    list.add(cursorToMessage(cursor))
                 }
             }
         }
@@ -1301,23 +1926,7 @@ class ConnectDatabase(
                 val convId = it.getString(it.getColumnIndexOrThrow("conversationId"))
                 val conv = conversationsMap[convId] ?: continue
                 if (conv.isLocked) continue // Do not leak locked chat contents in search
-                val msg = Message(
-                    id = it.getString(it.getColumnIndexOrThrow("id")),
-                    conversationId = convId,
-                    senderId = it.getString(it.getColumnIndexOrThrow("senderId")),
-                    receiverId = it.getString(it.getColumnIndexOrThrow("receiverId")),
-                    content = it.getString(it.getColumnIndexOrThrow("content")),
-                    type = runCatching { MessageType.valueOf(it.getString(it.getColumnIndexOrThrow("type"))) }.getOrDefault(MessageType.TEXT),
-                    status = runCatching { MessageStatus.valueOf(it.getString(it.getColumnIndexOrThrow("status"))) }.getOrDefault(MessageStatus.SENT),
-                    timestamp = it.getLong(it.getColumnIndexOrThrow("timestamp")),
-                    mediaDurationSeconds = if (it.isNull(it.getColumnIndexOrThrow("mediaDurationSeconds"))) null else it.getInt(it.getColumnIndexOrThrow("mediaDurationSeconds")),
-                    mediaLocalPath = it.getString(it.getColumnIndexOrThrow("mediaLocalPath")),
-                    mediaFileName = it.getString(it.getColumnIndexOrThrow("mediaFileName")),
-                    mediaMimeType = it.getString(it.getColumnIndexOrThrow("mediaMimeType")),
-                    mediaSizeBytes = if (it.isNull(it.getColumnIndexOrThrow("mediaSizeBytes"))) null else it.getLong(it.getColumnIndexOrThrow("mediaSizeBytes")),
-                    isDeviceOnly = it.getInt(it.getColumnIndexOrThrow("isDeviceOnly")) == 1
-                )
-                results.add(msg to conv)
+                results.add(cursorToMessage(it) to conv)
             }
         }
         results
@@ -1382,8 +1991,10 @@ class ConnectDatabase(
             .filter { it.isFile }
             .sumOf { it.length() }
 
-        val dbFile = context.getDatabasePath(DATABASE_NAME)
-        val sizeBytes = if (dbFile.exists()) dbFile.length() else 0L
+        val dbFile = context.getDatabasePath(dbName)
+        val walFile = java.io.File("${dbFile.path}-wal")
+        val sizeBytes = (if (dbFile.exists()) dbFile.length() else 0L) +
+            (if (walFile.exists()) walFile.length() else 0L)
 
         StorageStats(
             totalMessagesOnDevice = msgCount,
@@ -1399,6 +2010,7 @@ class ConnectDatabase(
 
     suspend fun clearAllDeviceData(): Unit = withContext(ioDispatcher) {
         val db = writableDatabase
+        db.execSQL("DELETE FROM $TABLE_MESSAGE_REACTIONS")
         db.execSQL("DELETE FROM $TABLE_MESSAGES")
         db.execSQL("DELETE FROM $TABLE_CONVERSATIONS")
         db.execSQL("DELETE FROM $TABLE_CALL_RECORDS")
@@ -1406,6 +2018,30 @@ class ConnectDatabase(
         db.execSQL("DELETE FROM $TABLE_VAULT_FILES")
         db.execSQL("DELETE FROM $TABLE_INVITATIONS")
         db.execSQL("DELETE FROM $TABLE_INVITE_REDEMPTIONS")
+        db.execSQL("DELETE FROM $TABLE_GROUP_PINNED_MESSAGES")
+        db.execSQL("DELETE FROM $TABLE_LOCAL_GROUP_MEMBERS")
+        db.execSQL("DELETE FROM $TABLE_LOCAL_GROUPS")
+        db.execSQL("VACUUM")
+        LocalMediaManager.clearAllLocalMedia(context)
+        VaultCryptoManager.clearAllEncryptedFiles(context)
+        notifyChanged()
+    }
+
+    suspend fun clearAccountData(): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.execSQL("DELETE FROM $TABLE_MESSAGE_REACTIONS")
+        db.execSQL("DELETE FROM $TABLE_MESSAGES")
+        db.execSQL("DELETE FROM $TABLE_CONVERSATIONS")
+        db.execSQL("DELETE FROM $TABLE_CALL_RECORDS")
+        db.execSQL("DELETE FROM $TABLE_STATUSES")
+        db.execSQL("DELETE FROM $TABLE_VAULT_FILES")
+        db.execSQL("DELETE FROM $TABLE_INVITATIONS")
+        db.execSQL("DELETE FROM $TABLE_INVITE_REDEMPTIONS")
+        db.execSQL("DELETE FROM $TABLE_GROUP_PINNED_MESSAGES")
+        db.execSQL("DELETE FROM $TABLE_LOCAL_GROUP_MEMBERS")
+        db.execSQL("DELETE FROM $TABLE_LOCAL_GROUPS")
+        db.execSQL("DELETE FROM $TABLE_CONTACTS")
+        db.execSQL("DELETE FROM $TABLE_USERS")
         db.execSQL("VACUUM")
         LocalMediaManager.clearAllLocalMedia(context)
         VaultCryptoManager.clearAllEncryptedFiles(context)
@@ -1793,4 +2429,476 @@ class ConnectDatabase(
             status = effectiveStatus
         )
     }
+
+    // --- Groups & Group Members (Local Device Cache + Conversations) ---
+
+    private fun ensureGroupConversationRowLocked(db: SQLiteDatabase, group: GroupInfo) {
+        val convId = groupConversationId(group.groupId)
+        var existingUnread = 0
+        var existingPinned = 0
+        var existingArchived = 0
+        var existingLocked = 0
+        var existingMuted = 0
+        var existingLastMsg = ""
+        var existingLastTs = 0L
+        var existingStatus = MessageStatus.READ.name
+        var exists = false
+
+        db.query(
+            TABLE_CONVERSATIONS,
+            arrayOf(
+                "unreadCount",
+                "isPinned",
+                "isArchived",
+                "isLocked",
+                "isMuted",
+                "lastMessage",
+                "lastMessageTimestamp",
+                "lastMessageStatus"
+            ),
+            "id = ?",
+            arrayOf(convId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) {
+                exists = true
+                existingUnread = c.getInt(0)
+                existingPinned = c.getInt(1)
+                existingArchived = c.getInt(2)
+                existingLocked = c.getInt(3)
+                existingMuted = c.getInt(4)
+                existingLastMsg = c.getString(5).orEmpty()
+                existingLastTs = c.getLong(6)
+                existingStatus = c.getString(7) ?: MessageStatus.READ.name
+            }
+        }
+
+        val resolvedLastMsg = when {
+            existingLastTs >= group.lastMessageAt && existingLastMsg.isNotBlank() -> existingLastMsg
+            group.lastMessageText.isNotBlank() -> group.lastMessageText
+            existingLastMsg.isNotBlank() -> existingLastMsg
+            else -> "Group created"
+        }
+        val resolvedLastTs = maxOf(existingLastTs, group.lastMessageAt, group.updatedAt, group.createdAt)
+
+        val values = ContentValues().apply {
+            put("id", convId)
+            put("contactId", convId)
+            put("lastMessage", resolvedLastMsg)
+            put("lastMessageTimestamp", resolvedLastTs)
+            put("unreadCount", existingUnread)
+            put("isPinned", existingPinned)
+            put("isArchived", existingArchived)
+            put("isLocked", existingLocked)
+            put("isMuted", if (group.notificationPref == GroupNotificationPref.MUTED) 1 else if (exists) existingMuted else 0)
+            put("lastMessageStatus", existingStatus)
+            put("isGroup", 1)
+            put("groupId", group.groupId)
+            put("myGroupRole", group.myRole.name)
+            put("memberCount", group.memberCount)
+            put("botsEnabled", if (group.settings.botsEnabled) 1 else 0)
+            put("groupCategory", group.category)
+            put("groupDescription", group.description)
+            put("notificationPref", group.notificationPref.name)
+            put("pinnedMessageId", group.pinnedMessageId)
+        }
+        db.insertWithOnConflict(TABLE_CONVERSATIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun upsertGroupRowLocked(db: SQLiteDatabase, group: GroupInfo) {
+        var existingDraft = ""
+        db.query(
+            TABLE_LOCAL_GROUPS,
+            arrayOf("draftText"),
+            "groupId = ?",
+            arrayOf(group.groupId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) existingDraft = c.getString(0).orEmpty()
+        }
+
+        val values = ContentValues().apply {
+            put("groupId", group.groupId)
+            put("name", group.name)
+            put("description", group.description)
+            put("category", group.category)
+            put("avatarUrl", group.avatarUrl)
+            put("ownerUid", group.ownerUid)
+            put("memberCount", group.memberCount)
+            put("botCount", group.botCount)
+            put("botsEnabled", if (group.settings.botsEnabled) 1 else 0)
+            put("requireJoinApproval", if (group.settings.requireJoinApproval) 1 else 0)
+            put("whoCanSendMessages", group.settings.whoCanSendMessages.name)
+            put("whoCanAddMembers", group.settings.whoCanAddMembers.name)
+            put("whoCanEditInfo", group.settings.whoCanEditInfo.name)
+            put("whoCanInvite", group.settings.whoCanInvite.name)
+            put("whoCanPinAnnouncements", group.settings.whoCanPinAnnouncements.name)
+            put("myRole", group.myRole.name)
+            put("notificationPref", group.notificationPref.name)
+            put("lastMessageText", group.lastMessageText)
+            put("lastMessageAt", group.lastMessageAt)
+            put("pinnedMessageId", group.pinnedMessageId)
+            put("draftText", existingDraft)
+            put("createdAt", group.createdAt)
+            put("updatedAt", group.updatedAt)
+        }
+        db.insertWithOnConflict(TABLE_LOCAL_GROUPS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        ensureGroupConversationRowLocked(db, group)
+    }
+
+    suspend fun upsertLocalGroups(groups: List<GroupInfo>): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val activeIds = groups.map { it.groupId }.toSet()
+            val existingGroups = mutableListOf<String>()
+            db.query(TABLE_LOCAL_GROUPS, arrayOf("groupId"), null, null, null, null, null).use { c ->
+                while (c.moveToNext()) {
+                    existingGroups.add(c.getString(0))
+                }
+            }
+            // Remove groups we are no longer part of
+            for (oldGroupId in existingGroups) {
+                if (oldGroupId !in activeIds) {
+                    val convId = groupConversationId(oldGroupId)
+                    db.delete(TABLE_GROUP_PINNED_MESSAGES, "groupId = ?", arrayOf(oldGroupId))
+                    db.delete(TABLE_LOCAL_GROUP_MEMBERS, "groupId = ?", arrayOf(oldGroupId))
+                    db.delete(TABLE_LOCAL_GROUPS, "groupId = ?", arrayOf(oldGroupId))
+                    db.delete(TABLE_CONVERSATIONS, "id = ?", arrayOf(convId))
+                }
+            }
+            for (group in groups) {
+                upsertGroupRowLocked(db, group)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    suspend fun upsertLocalGroup(group: GroupInfo): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            upsertGroupRowLocked(db, group)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    suspend fun upsertLocalGroupDetails(details: GroupDetailsPayload): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val group = details.group.copy(
+                myRole = details.myRole,
+                notificationPref = details.notificationPref,
+                memberCount = details.members.size.coerceAtLeast(details.group.memberCount),
+                botCount = details.bots.size
+            )
+            upsertGroupRowLocked(db, group)
+
+            db.delete(TABLE_LOCAL_GROUP_MEMBERS, "groupId = ?", arrayOf(group.groupId))
+            for (member in details.members) {
+                val mv = ContentValues().apply {
+                    put("groupId", group.groupId)
+                    put("uid", member.uid)
+                    put("displayName", member.displayName)
+                    put("username", member.username)
+                    put("avatarSeed", member.avatarSeed)
+                    put("role", member.role.name)
+                    put("isBot", 0)
+                    put("botType", "")
+                    put("ownerAdminId", "")
+                    put("joinedAt", member.joinedAt)
+                }
+                db.insertWithOnConflict(TABLE_LOCAL_GROUP_MEMBERS, null, mv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            for (bot in details.bots) {
+                val bv = ContentValues().apply {
+                    put("groupId", group.groupId)
+                    put("uid", "bot:${bot.botId}")
+                    put("displayName", bot.displayName)
+                    put("username", bot.username)
+                    put("avatarSeed", "bot_${bot.botId}")
+                    put("role", "BOT")
+                    put("isBot", 1)
+                    put("botType", bot.botType.name)
+                    put("ownerAdminId", bot.ownerAdminId)
+                    put("joinedAt", bot.addedAt)
+                }
+                db.insertWithOnConflict(TABLE_LOCAL_GROUP_MEMBERS, null, bv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.delete(TABLE_GROUP_PINNED_MESSAGES, "groupId = ?", arrayOf(group.groupId))
+            for (pin in details.pinnedMessages) {
+                val pv = ContentValues().apply {
+                    put("groupId", group.groupId)
+                    put("messageId", pin.messageId)
+                    put("pinnedBy", pin.pinnedBy)
+                    put("pinnedByName", pin.pinnedByName)
+                    put("senderName", pin.senderName)
+                    put("previewText", pin.previewText)
+                    put("pinnedAt", pin.pinnedAt)
+                }
+                db.insertWithOnConflict(TABLE_GROUP_PINNED_MESSAGES, null, pv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    private fun cursorToGroupInfo(c: Cursor): GroupInfo {
+        fun colStr(name: String, fallback: String = ""): String {
+            val idx = c.getColumnIndex(name)
+            return if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else fallback
+        }
+        fun colInt(name: String, fallback: Int = 0): Int {
+            val idx = c.getColumnIndex(name)
+            return if (idx >= 0 && !c.isNull(idx)) c.getInt(idx) else fallback
+        }
+        fun colLong(name: String, fallback: Long = 0L): Long {
+            val idx = c.getColumnIndex(name)
+            return if (idx >= 0 && !c.isNull(idx)) c.getLong(idx) else fallback
+        }
+        fun perm(name: String, default: GroupPermissionLevel): GroupPermissionLevel =
+            runCatching { GroupPermissionLevel.valueOf(colStr(name, default.name)) }.getOrDefault(default)
+
+        return GroupInfo(
+            groupId = colStr("groupId"),
+            name = colStr("name", "ZeroTrace Group"),
+            description = colStr("description"),
+            category = colStr("category", "GENERAL"),
+            avatarUrl = colStr("avatarUrl"),
+            ownerUid = colStr("ownerUid"),
+            memberCount = colInt("memberCount", 1),
+            botCount = colInt("botCount", 0),
+            settings = GroupSettings(
+                whoCanSendMessages = perm("whoCanSendMessages", GroupPermissionLevel.ALL_MEMBERS),
+                whoCanAddMembers = perm("whoCanAddMembers", GroupPermissionLevel.ADMINS_ONLY),
+                whoCanEditInfo = perm("whoCanEditInfo", GroupPermissionLevel.ADMINS_ONLY),
+                whoCanInvite = perm("whoCanInvite", GroupPermissionLevel.ADMINS_ONLY),
+                whoCanPinAnnouncements = perm("whoCanPinAnnouncements", GroupPermissionLevel.ADMINS_ONLY),
+                botsEnabled = colInt("botsEnabled", 1) == 1,
+                requireJoinApproval = colInt("requireJoinApproval", 0) == 1
+            ),
+            myRole = runCatching { GroupRole.valueOf(colStr("myRole", GroupRole.MEMBER.name)) }.getOrDefault(GroupRole.MEMBER),
+            notificationPref = runCatching { GroupNotificationPref.valueOf(colStr("notificationPref", GroupNotificationPref.ALL.name)) }.getOrDefault(GroupNotificationPref.ALL),
+            lastMessageText = colStr("lastMessageText"),
+            lastMessageAt = colLong("lastMessageAt"),
+            pinnedMessageId = colStr("pinnedMessageId"),
+            createdAt = colLong("createdAt"),
+            updatedAt = colLong("updatedAt")
+        )
+    }
+
+    suspend fun getAllLocalGroups(): List<GroupInfo> = withContext(ioDispatcher) {
+        val list = mutableListOf<GroupInfo>()
+        readableDatabase.query(
+            TABLE_LOCAL_GROUPS,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "lastMessageAt DESC, updatedAt DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(cursorToGroupInfo(c))
+            }
+        }
+        list
+    }
+
+    suspend fun getLocalGroupInfo(groupId: String): GroupInfo? = withContext(ioDispatcher) {
+        readableDatabase.query(
+            TABLE_LOCAL_GROUPS,
+            null,
+            "groupId = ?",
+            arrayOf(groupId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) cursorToGroupInfo(c) else null
+        }
+    }
+
+    suspend fun getLocalGroupMembers(groupId: String): List<GroupMember> = withContext(ioDispatcher) {
+        val list = mutableListOf<GroupMember>()
+        readableDatabase.query(
+            TABLE_LOCAL_GROUP_MEMBERS,
+            null,
+            "groupId = ? AND isBot = 0",
+            arrayOf(groupId),
+            null,
+            null,
+            "joinedAt ASC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    GroupMember(
+                        uid = c.getString(c.getColumnIndexOrThrow("uid")),
+                        displayName = c.getString(c.getColumnIndexOrThrow("displayName")),
+                        username = c.getString(c.getColumnIndexOrThrow("username")).orEmpty(),
+                        avatarSeed = c.getString(c.getColumnIndexOrThrow("avatarSeed")).orEmpty(),
+                        role = runCatching {
+                            GroupRole.valueOf(c.getString(c.getColumnIndexOrThrow("role")))
+                        }.getOrDefault(GroupRole.MEMBER),
+                        joinedAt = c.getLong(c.getColumnIndexOrThrow("joinedAt"))
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun getLocalGroupBots(groupId: String): List<GroupBotMember> = withContext(ioDispatcher) {
+        val list = mutableListOf<GroupBotMember>()
+        readableDatabase.query(
+            TABLE_LOCAL_GROUP_MEMBERS,
+            null,
+            "groupId = ? AND isBot = 1",
+            arrayOf(groupId),
+            null,
+            null,
+            "joinedAt ASC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rawUid = c.getString(c.getColumnIndexOrThrow("uid"))
+                list.add(
+                    GroupBotMember(
+                        botId = rawUid.removePrefix("bot:"),
+                        displayName = c.getString(c.getColumnIndexOrThrow("displayName")),
+                        username = c.getString(c.getColumnIndexOrThrow("username")).orEmpty(),
+                        botType = runCatching {
+                            BotType.valueOf(c.getString(c.getColumnIndexOrThrow("botType")))
+                        }.getOrDefault(BotType.MANUAL),
+                        ownerAdminId = c.getString(c.getColumnIndexOrThrow("ownerAdminId")).orEmpty(),
+                        addedAt = c.getLong(c.getColumnIndexOrThrow("joinedAt"))
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun getLocalGroupPinnedMessages(groupId: String): List<GroupPinnedMessage> = withContext(ioDispatcher) {
+        val list = mutableListOf<GroupPinnedMessage>()
+        readableDatabase.query(
+            TABLE_GROUP_PINNED_MESSAGES,
+            null,
+            "groupId = ?",
+            arrayOf(groupId),
+            null,
+            null,
+            "pinnedAt DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    GroupPinnedMessage(
+                        messageId = c.getString(c.getColumnIndexOrThrow("messageId")),
+                        groupId = c.getString(c.getColumnIndexOrThrow("groupId")),
+                        pinnedBy = c.getString(c.getColumnIndexOrThrow("pinnedBy")).orEmpty(),
+                        pinnedByName = c.getString(c.getColumnIndexOrThrow("pinnedByName")).orEmpty(),
+                        senderName = c.getString(c.getColumnIndexOrThrow("senderName")).orEmpty(),
+                        previewText = c.getString(c.getColumnIndexOrThrow("previewText")).orEmpty(),
+                        pinnedAt = c.getLong(c.getColumnIndexOrThrow("pinnedAt"))
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun updateLocalGroupNotificationPref(groupId: String, pref: GroupNotificationPref): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val convId = groupConversationId(groupId)
+        db.update(
+            TABLE_LOCAL_GROUPS,
+            ContentValues().apply { put("notificationPref", pref.name) },
+            "groupId = ?",
+            arrayOf(groupId)
+        )
+        db.update(
+            TABLE_CONVERSATIONS,
+            ContentValues().apply {
+                put("notificationPref", pref.name)
+                put("isMuted", if (pref == GroupNotificationPref.MUTED) 1 else 0)
+            },
+            "id = ?",
+            arrayOf(convId)
+        )
+        notifyChanged()
+    }
+
+    suspend fun saveGroupDraft(groupId: String, draft: String): Unit = withContext(ioDispatcher) {
+        writableDatabase.update(
+            TABLE_LOCAL_GROUPS,
+            ContentValues().apply { put("draftText", draft) },
+            "groupId = ?",
+            arrayOf(groupId)
+        )
+    }
+
+    suspend fun getGroupDraft(groupId: String): String = withContext(ioDispatcher) {
+        readableDatabase.query(
+            TABLE_LOCAL_GROUPS,
+            arrayOf("draftText"),
+            "groupId = ?",
+            arrayOf(groupId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+        }
+    }
+
+    suspend fun deleteLocalGroup(groupId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val convId = groupConversationId(groupId)
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_MESSAGE_REACTIONS, "conversationId = ?", arrayOf(convId))
+            db.delete(TABLE_MESSAGES, "conversationId = ?", arrayOf(convId))
+            db.delete(TABLE_GROUP_PINNED_MESSAGES, "groupId = ?", arrayOf(groupId))
+            db.delete(TABLE_LOCAL_GROUP_MEMBERS, "groupId = ?", arrayOf(groupId))
+            db.delete(TABLE_LOCAL_GROUPS, "groupId = ?", arrayOf(groupId))
+            db.delete(TABLE_CONVERSATIONS, "id = ?", arrayOf(convId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+    }
+
+    suspend fun setAnnouncementAcknowledged(
+        messageId: String,
+        acknowledgedByCount: Int,
+        hasAcknowledged: Boolean = true
+    ): Unit = withContext(ioDispatcher) {
+        val values = ContentValues().apply {
+            put("acknowledgedByCount", acknowledgedByCount)
+            put("hasAcknowledged", if (hasAcknowledged) 1 else 0)
+        }
+        val rows = writableDatabase.update(TABLE_MESSAGES, values, "id = ?", arrayOf(messageId))
+        if (rows > 0) notifyChanged()
+    }
+
+    private fun groupConversationId(groupId: String): String =
+        if (groupId.startsWith("grp_")) groupId else "grp_$groupId"
 }

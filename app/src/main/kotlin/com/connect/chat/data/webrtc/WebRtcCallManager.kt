@@ -14,8 +14,10 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.connect.chat.data.firebase.FirebaseRelayManager
 import com.connect.chat.data.local.LocalChatRepository
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.CallDirection
 import com.connect.chat.data.local.models.CallType
+import com.connect.chat.data.local.models.SystemFeature
 import com.connect.chat.service.ConnectBackgroundService
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
@@ -83,7 +85,8 @@ class WebRtcCallManager(
     private val context: Context,
     private val repository: LocalChatRepository,
     private val relayManager: FirebaseRelayManager,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main)
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main),
+    private val isGroupCallActiveProvider: () -> Boolean = { false }
 ) {
     private val TAG = "WebRtcCallManager"
 
@@ -255,16 +258,33 @@ class WebRtcCallManager(
         callWifiLock = null
     }
 
+    fun isCallActive(): Boolean {
+        val active = _currentCall.value
+        return active != null && active.callState != CallState.ENDED
+    }
+
     fun startCall(
         contactId: String,
         contactName: String,
         @Suppress("UNUSED_PARAMETER") contactAvatarSeed: String,
         callType: CallType
-    ) {
+    ): Boolean {
+        if (isGroupCallActiveProvider()) {
+            Log.w(TAG, "1:1 call blocked: a group call is currently active")
+            return false
+        }
+        if (relayManager.isBlockedBySystemDisable() || !relayManager.isFeatureEnabled(SystemFeature.CALLS)) {
+            Log.w(TAG, "Call blocked: calls disabled by administrator")
+            return false
+        }
+        if (callType == CallType.VIDEO && !relayManager.isFeatureEnabled(SystemFeature.VIDEO_CALLS)) {
+            Log.w(TAG, "Video call blocked: video calls disabled by administrator")
+            return false
+        }
         val mod = relayManager.currentUserModeration.value
         if (mod.isSuspended || !mod.canMakeCalls) {
             Log.w(TAG, "Call blocked by moderation restriction")
-            return
+            return false
         }
         val existing = _currentCall.value
         if (existing != null &&
@@ -272,7 +292,7 @@ class WebRtcCallManager(
             existing.contactId == contactId &&
             existing.callType == callType
         ) {
-            return
+            return true
         }
         // Reset any previous lingering call state before starting a new one
         if (existing != null) {
@@ -317,7 +337,7 @@ class WebRtcCallManager(
                     startTimer()
                 }
             }
-            return
+            return true
         }
 
         // CRITICAL: Create the Firebase /calls/{callId} document FIRST so security rules allow
@@ -338,11 +358,17 @@ class WebRtcCallManager(
                     ?: withContext(Dispatchers.IO) { repository.getCurrentUser().id }
 
                 val user = withContext(Dispatchers.IO) { repository.getCurrentUser() }
+                val safeCallerHandle = PublicIdentityUtils.resolvePublicHandle(
+                    phoneOrHandle = user.phoneOrHandle,
+                    email = user.email,
+                    phoneNumber = user.phoneNumber,
+                    internalUid = callerUid
+                )
                 val callData = mapOf(
                     "callId" to callId,
                     "callerId" to callerUid,
-                    "callerName" to user.name.ifBlank { "ZeroTrace User" },
-                    "callerHandle" to user.phoneOrHandle.ifBlank { callerUid },
+                    "callerName" to PublicIdentityUtils.resolvePublicDisplayName(user.name, internalUid = callerUid),
+                    "callerHandle" to safeCallerHandle,
                     "calleeId" to contactId,
                     "callType" to callType.name,
                     "status" to "RINGING",
@@ -371,6 +397,7 @@ class WebRtcCallManager(
                 }
             }
         }
+        return true
     }
 
     fun acceptIncomingCall(
@@ -378,7 +405,19 @@ class WebRtcCallManager(
         callerId: String,
         callerName: String,
         callType: CallType
-    ) {
+    ): Boolean {
+        if (isGroupCallActiveProvider()) {
+            Log.w(TAG, "Incoming 1:1 call accept blocked: a group call is currently active")
+            return false
+        }
+        if (relayManager.isBlockedBySystemDisable() || !relayManager.isFeatureEnabled(SystemFeature.CALLS)) {
+            Log.w(TAG, "Incoming call accept blocked: calls disabled by administrator")
+            return false
+        }
+        if (callType == CallType.VIDEO && !relayManager.isFeatureEnabled(SystemFeature.VIDEO_CALLS)) {
+            Log.w(TAG, "Incoming video call accept blocked: video calls disabled by administrator")
+            return false
+        }
         if (_currentCall.value != null) {
             cleanupWebRtc()
             detachSignalingListeners()
@@ -424,6 +463,7 @@ class WebRtcCallManager(
                 Log.w(TAG, "Signal accept error: ${e.message}")
             }
         }
+        return true
     }
 
     fun declineIncomingCall(callId: String) {

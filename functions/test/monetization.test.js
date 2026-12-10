@@ -11,6 +11,8 @@ const {
   inviteBusinessMember,
   acceptBusinessInvitation,
   removeBusinessMember,
+  getSubscriptionStatus,
+  deleteUserAccount,
   grantPromotionalAccess,
   revokePromotionalAccess,
   getRevenueDashboard,
@@ -121,6 +123,9 @@ function createFakeFirestore(initialDocs = {}) {
         if (!prev) throw new Error(`Doc not found: ${cleanPath}`);
         store.set(cleanPath, { ...prev, ...structuredClone(patch) });
       },
+      async delete() {
+        store.delete(cleanPath);
+      },
     };
   }
 
@@ -141,6 +146,9 @@ function createFakeFirestore(initialDocs = {}) {
       },
       update(ref, patch) {
         ops.push(() => ref.update(patch));
+      },
+      delete(ref) {
+        ops.push(() => ref.delete());
       },
       async commit() {
         for (const fn of ops) await fn();
@@ -587,4 +595,188 @@ test("Restore purchases validates tokens via Play API", async () => {
     now,
   });
   assert.equal(dash.kpis.dailyRevenueInr, 0);
+});
+
+test("Business endpoints reject non-admin calls when businessFeaturesEnabled is false", async () => {
+  const firestore = createFakeFirestore();
+  const now = 1_750_000_000_000;
+  const rtdbDisabled = {
+    ref: (path) => ({
+      once: async () => {
+        if (path === "system/config/maintenanceMode") return { val: () => false };
+        if (path === "system/config/businessFeaturesEnabled") return { val: () => false };
+        return { val: () => null };
+      },
+    }),
+  };
+
+  await assert.rejects(
+    () =>
+      createBusinessAccount({
+        firestore,
+        rtdb: rtdbDisabled,
+        uid: "uid_owner",
+        name: "Disabled Corp",
+        now,
+      }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+
+  await assert.rejects(
+    () =>
+      inviteBusinessMember({
+        firestore,
+        rtdb: rtdbDisabled,
+        businessId: "biz_1",
+        inviterUid: "uid_owner",
+        targetUid: "uid_staff",
+        now,
+      }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+});
+
+test("Business member enrichment and inviteBusinessMember by @username avoid UID exposure", async () => {
+  const firestore = createFakeFirestore();
+  const now = 1_750_000_000_000;
+  const adminActor = { uid: "super_admin_1", role: "super_admin", super_admin: true };
+  const rtdbUsers = {
+    uid_owner: { name: "Owner Alice", username: "alice", usernameLower: "alice", email: "alice@corp.io" },
+    uid_staff: { name: "Staff Bob", username: "bob.agent", usernameLower: "bob.agent", email: "bob@corp.io" },
+  };
+  const mockRtdb = {
+    ref: (path) => ({
+      orderByChild: (field) => ({
+        equalTo: (val) => ({
+          once: async () => {
+            const matched = Object.entries(rtdbUsers).filter(([, u]) => u[field] === val);
+            return {
+              exists: () => matched.length > 0,
+              forEach: (cb) => matched.forEach(([k, v]) => cb({ key: k, val: () => v, child: (c) => ({ val: () => v[c] }) })),
+            };
+          },
+        }),
+      }),
+      once: async () => {
+        if (path.startsWith("users/")) {
+          const uid = path.slice("users/".length);
+          const u = rtdbUsers[uid];
+          return { exists: () => Boolean(u), val: () => u || null };
+        }
+        return { exists: () => false, val: () => null };
+      },
+    }),
+  };
+
+  await grantPromotionalAccess({
+    firestore,
+    rtdb: mockRtdb,
+    actor: adminActor,
+    targetUid: "uid_owner",
+    tier: "BUSINESS",
+    durationDays: 30,
+    reason: "Test",
+    now,
+  });
+
+  const bizRes = await createBusinessAccount({
+    firestore,
+    rtdb: mockRtdb,
+    uid: "uid_owner",
+    name: "Acme Privacy",
+    now,
+  });
+
+  const inv = await inviteBusinessMember({
+    firestore,
+    rtdb: mockRtdb,
+    businessId: bizRes.business.businessId,
+    inviterUid: "uid_owner",
+    targetUsername: "@bob.agent",
+    role: "AGENT",
+    now,
+  });
+  assert.equal(inv.invitation.targetUsername, "bob.agent");
+
+  await acceptBusinessInvitation({
+    firestore,
+    rtdb: mockRtdb,
+    inviteId: inv.invitation.inviteId,
+    uid: "uid_staff",
+    now,
+  });
+
+  const status = await getSubscriptionStatus({ firestore, rtdb: mockRtdb, uid: "uid_owner", now });
+  const staff = status.business.members.find((m) => m.uid === "uid_staff");
+  assert.equal(staff.displayName, "Staff Bob");
+  assert.equal(staff.publicHandle, "@bob.agent");
+});
+
+test("deleteUserAccount enforces recent login and atomically deletes RTDB, Firestore, and Auth", async () => {
+  const uid = "uid_delete_me";
+  const now = 1_750_000_500_000;
+  const nowSec = Math.floor(now / 1000);
+  const firestore = createFakeFirestore({
+    [`users/${uid}/monetization/entitlements`]: { uid, tier: "FREE" },
+    [`users/${uid}/monetization/subscription`]: { uid, tier: "FREE" },
+    [`users/${uid}/monetization/adPreferences`]: { uid, personalizedAdsConsent: false },
+    businesses_placeholder: { unused: true },
+  });
+  let rtdbUpdated = null;
+  let deletedAuthUid = null;
+  const mockRtdb = {
+    ref: (path) => {
+      if (!path) {
+        return {
+          update: async (u) => {
+            rtdbUpdated = u;
+          },
+        };
+      }
+      return {
+        orderByChild: () => ({
+          equalTo: () => ({
+            once: async () => ({
+              exists: () => true,
+              forEach: (cb) => cb({ key: "hash_tok_1" }),
+            }),
+          }),
+        }),
+      };
+    },
+  };
+  const mockAuth = {
+    deleteUser: async (target) => {
+      deletedAuthUid = target;
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      deleteUserAccount({
+        firestore,
+        rtdb: mockRtdb,
+        auth: mockAuth,
+        decoded: { uid, auth_time: nowSec - 600 },
+        now,
+      }),
+    (err) => err.statusCode === 403 && err.code === "RECENT_LOGIN_REQUIRED"
+  );
+  assert.equal(rtdbUpdated, null);
+  assert.equal(deletedAuthUid, null);
+
+  const res = await deleteUserAccount({
+    firestore,
+    rtdb: mockRtdb,
+    auth: mockAuth,
+    decoded: { uid, auth_time: nowSec - 20 },
+    now,
+  });
+  assert.equal(res.deleted, true);
+  assert.equal(deletedAuthUid, uid);
+  assert.equal(rtdbUpdated[`users/${uid}`], null);
+  assert.equal(rtdbUpdated["discoveryIndex/hash_tok_1"], null);
+  assert.equal((await firestore.doc(`users/${uid}/monetization/entitlements`).get()).exists, false);
+  assert.equal((await firestore.doc(`users/${uid}/monetization/subscription`).get()).exists, false);
+  assert.equal((await firestore.doc(`users/${uid}/monetization/adPreferences`).get()).exists, false);
 });

@@ -55,11 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.webrtc.CallSession
 import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.ui.common.AvatarView
-import com.connect.chat.ui.theme.ConnectDarkBackground
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import org.webrtc.EglBase
 import org.webrtc.VideoTrack
@@ -92,6 +95,7 @@ fun FloatingCallBubble(
     onEndCall: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val themeConfig = LocalThemeConfig.current
     val tokens = LocalZeroTraceTokens.current
     val density = LocalDensity.current
     val isVideo = session.callType == CallType.VIDEO
@@ -129,16 +133,26 @@ fun FloatingCallBubble(
             }
         }
 
-        val infiniteTransition = rememberInfiniteTransition(label = "bubblePulse")
-        val dotAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "dotAlpha"
-        )
+        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+        val shouldAnimateDot = lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+            !themeConfig.animations.isReducedOrOff &&
+            themeConfig.animations.onlinePulseAnimated
+
+        val dotAlpha = if (shouldAnimateDot) {
+            val infiniteTransition = rememberInfiniteTransition(label = "bubblePulse")
+            val value by infiniteTransition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "dotAlpha"
+            )
+            value
+        } else {
+            1f
+        }
 
         val dragModifier = Modifier
             .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
@@ -162,7 +176,7 @@ fun FloatingCallBubble(
                     .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onExpandCall),
                 shape = RoundedCornerShape(20.dp),
-                color = Color(0xFF07172B),
+                color = themeConfig.colors.surface,
                 shadowElevation = 14.dp
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -191,7 +205,7 @@ fun FloatingCallBubble(
                                     .fillMaxSize()
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(Color(0xFF102B46), ConnectDarkBackground)
+                                            listOf(themeConfig.colors.surfaceContainer, themeConfig.colors.background)
                                         )
                                     ),
                                 contentAlignment = Alignment.Center
@@ -249,7 +263,7 @@ fun FloatingCallBubble(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(6.dp),
-                        color = Color(0xFF07172B).copy(alpha = 0.82f),
+                        color = themeConfig.colors.surface.copy(alpha = 0.86f),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Row(
@@ -264,7 +278,7 @@ fun FloatingCallBubble(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(CircleShape)
-                                    .background(if (session.isMuted) Color.White else Color(0xFF183B5B))
+                                    .background(if (session.isMuted) Color.White else themeConfig.colors.elevatedSurface)
                             ) {
                                 Icon(
                                     imageVector = if (session.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
@@ -303,7 +317,7 @@ fun FloatingCallBubble(
                     .clip(RoundedCornerShape(35.dp))
                     .clickable(onClick = onExpandCall),
                 shape = RoundedCornerShape(35.dp),
-                color = Color(0xFF0B2038).copy(alpha = 0.96f),
+                color = themeConfig.colors.surface.copy(alpha = 0.96f),
                 shadowElevation = 14.dp
             ) {
                 Row(
@@ -368,7 +382,7 @@ fun FloatingCallBubble(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (session.isMuted) Color.White else Color(0xFF183B5B))
+                            .background(if (session.isMuted) Color.White else themeConfig.colors.elevatedSurface)
                     ) {
                         Icon(
                             imageVector = if (session.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
@@ -409,12 +423,13 @@ fun CallPipView(
     contactAvatarPhoto: String?,
     modifier: Modifier = Modifier
 ) {
+    val themeConfig = LocalThemeConfig.current
     val tokens = LocalZeroTraceTokens.current
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ConnectDarkBackground)
+            .background(themeConfig.colors.background)
     ) {
         if (session.callType == CallType.VIDEO && remoteVideoTrack != null) {
             WebRtcVideoRenderer(
@@ -438,7 +453,7 @@ fun CallPipView(
                     .fillMaxSize()
                     .background(
                         Brush.radialGradient(
-                            colors = listOf(Color(0xFF102B46), Color(0xFF061426))
+                            colors = listOf(themeConfig.colors.surfaceContainer, themeConfig.colors.background)
                         )
                     ),
                 contentAlignment = Alignment.Center

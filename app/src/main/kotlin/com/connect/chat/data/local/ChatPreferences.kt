@@ -2,6 +2,8 @@ package com.connect.chat.data.local
 
 import android.content.Context
 import androidx.core.content.edit
+import com.connect.chat.data.ai.SmartReplySettings
+import com.connect.chat.data.ai.SmartReplyStyle
 import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.DiscoverabilityVisibility
 import com.connect.chat.data.local.models.ProfilePhotoVisibility
@@ -94,6 +96,12 @@ class ChatPreferences(
 
     private val _recentSearches = MutableStateFlow(loadRecentSearches())
     val recentSearches = _recentSearches.asStateFlow()
+
+    private val _recentEmojis = MutableStateFlow(loadRecentEmojis())
+    val recentEmojis = _recentEmojis.asStateFlow()
+
+    private val _smartReplySettings = MutableStateFlow(loadSmartReplySettings())
+    val smartReplySettings = _smartReplySettings.asStateFlow()
 
     @Volatile
     private var activeDiscoverabilityUid: String = ""
@@ -337,6 +345,8 @@ class ChatPreferences(
         _fontScale.value = FontScaleOption.DEFAULT
         _reduceAnimations.value = false
         _recentSearches.value = emptyList()
+        _recentEmojis.value = emptyList()
+        _smartReplySettings.value = SmartReplySettings()
         _discoverabilitySettings.value = DiscoverabilitySettings()
         _profilePhotoVisibility.value = ProfilePhotoVisibility.CONTACTS
         activeDiscoverabilityUid = ""
@@ -378,6 +388,74 @@ class ChatPreferences(
         return prefs.getBoolean("post_reg_ref_prompt_$uid", false)
     }
 
+    fun addRecentEmoji(emoji: String) {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + _recentEmojis.value.filterNot { it == clean }).take(24)
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs.edit { putString(KEY_RECENT_EMOJIS, arr.toString()) }
+        _recentEmojis.value = updated
+    }
+
+    private fun loadRecentEmojis(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_EMOJIS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx -> arr.optString(idx) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun loadSmartReplySettings(): SmartReplySettings {
+        val styleRaw = prefs.getString(KEY_SMART_REPLY_STYLE, SmartReplyStyle.SHORT_NATURAL.name)
+        val style = runCatching {
+            SmartReplyStyle.valueOf(styleRaw ?: SmartReplyStyle.SHORT_NATURAL.name)
+        }.getOrDefault(SmartReplyStyle.SHORT_NATURAL)
+        return SmartReplySettings(
+            enabled = prefs.getBoolean(KEY_SMART_REPLY_ENABLED, false),
+            consentGranted = prefs.getBoolean(KEY_SMART_REPLY_CONSENT, false),
+            consentTimestamp = prefs.getLong(KEY_SMART_REPLY_CONSENT_AT, 0L),
+            preferredStyle = style
+        )
+    }
+
+    fun setSmartReplyEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SMART_REPLY_ENABLED, enabled) }
+        _smartReplySettings.value = _smartReplySettings.value.copy(enabled = enabled)
+    }
+
+    fun grantSmartReplyConsent(enableFeature: Boolean = true) {
+        val now = System.currentTimeMillis()
+        prefs.edit {
+            putBoolean(KEY_SMART_REPLY_CONSENT, true)
+            putLong(KEY_SMART_REPLY_CONSENT_AT, now)
+            if (enableFeature) putBoolean(KEY_SMART_REPLY_ENABLED, true)
+        }
+        _smartReplySettings.value = _smartReplySettings.value.copy(
+            consentGranted = true,
+            consentTimestamp = now,
+            enabled = if (enableFeature) true else _smartReplySettings.value.enabled
+        )
+    }
+
+    fun revokeSmartReplyConsent() {
+        prefs.edit {
+            putBoolean(KEY_SMART_REPLY_CONSENT, false)
+            putLong(KEY_SMART_REPLY_CONSENT_AT, 0L)
+            putBoolean(KEY_SMART_REPLY_ENABLED, false)
+        }
+        _smartReplySettings.value = _smartReplySettings.value.copy(
+            enabled = false,
+            consentGranted = false,
+            consentTimestamp = 0L
+        )
+    }
+
+    fun setSmartReplyStyle(style: SmartReplyStyle) {
+        prefs.edit { putString(KEY_SMART_REPLY_STYLE, style.name) }
+        _smartReplySettings.value = _smartReplySettings.value.copy(preferredStyle = style)
+    }
+
     private fun chatKey(conversationId: String): String = "realtime_$conversationId"
     private fun disappearingKey(conversationId: String): String = "disappearing_$conversationId"
 
@@ -396,6 +474,11 @@ class ChatPreferences(
         private const val KEY_FONT_SCALE = "font_scale"
         private const val KEY_REDUCE_ANIMATIONS = "reduce_animations"
         private const val KEY_RECENT_SEARCHES = "recent_searches"
+        private const val KEY_RECENT_EMOJIS = "recent_emojis"
+        private const val KEY_SMART_REPLY_ENABLED = "smart_reply_enabled"
+        private const val KEY_SMART_REPLY_CONSENT = "smart_reply_consent_granted"
+        private const val KEY_SMART_REPLY_CONSENT_AT = "smart_reply_consent_at"
+        private const val KEY_SMART_REPLY_STYLE = "smart_reply_style"
         private const val KEY_PENDING_INVITE_TOKEN = "pending_invite_token"
         private const val KEY_PENDING_INVITE_CODE = "pending_invite_code"
         private const val KEY_INSTALL_REFERRER_CHECKED = "install_referrer_checked"

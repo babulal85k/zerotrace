@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,16 +54,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
-import com.connect.chat.ui.theme.ConnectDarkBackground
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import java.util.Locale
 
@@ -76,6 +81,7 @@ fun VideoCallScreen(
     isInPipMode: Boolean = false
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
     val tokens = LocalZeroTraceTokens.current
     val app = ConnectApp.instance
     val callManager = app.callManager
@@ -130,21 +136,30 @@ fun VideoCallScreen(
         return
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseScale"
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val shouldAnimatePulse = lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+        !themeConfig.animations.isReducedOrOff &&
+        themeConfig.animations.onlinePulseAnimated
+
+    val pulseScaleState: State<Float>? = if (shouldAnimatePulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 1.05f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulseScale"
+        )
+    } else {
+        null
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ConnectDarkBackground)
+            .background(themeConfig.colors.background)
     ) {
         // Remote Video Stream or Fallback Backdrop
         if (remoteVideoTrack != null) {
@@ -166,8 +181,8 @@ fun VideoCallScreen(
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF102B46),
-                                    Color(0xFF061426)
+                                    themeConfig.colors.surfaceContainer,
+                                    themeConfig.colors.background
                                 )
                             )
                         )
@@ -180,7 +195,12 @@ fun VideoCallScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Box(
                             modifier = Modifier
-                                .size((140 * pulseScale).dp)
+                                .size(140.dp)
+                                .graphicsLayer {
+                                    val s = pulseScaleState?.value ?: 1f
+                                    scaleX = s
+                                    scaleY = s
+                                }
                                 .clip(CircleShape)
                                 .background(tokens.primaryAccent.copy(alpha = 0.16f))
                         )
@@ -370,7 +390,7 @@ fun VideoCallScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 40.dp, start = 24.dp, end = 24.dp),
-            color = Color(0xFF0B2038).copy(alpha = 0.95f),
+            color = themeConfig.colors.surface.copy(alpha = 0.95f),
             shape = RoundedCornerShape(32.dp),
             shadowElevation = 12.dp
         ) {
@@ -386,7 +406,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isMuted) Color.White else Color(0xFF183B5B))
+                        .background(if (isMuted) Color.White else themeConfig.colors.elevatedSurface)
                 ) {
                     Icon(
                         imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
@@ -402,7 +422,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isVideoEnabled) Color(0xFF183B5B) else Color.White)
+                        .background(if (isVideoEnabled) themeConfig.colors.elevatedSurface else Color.White)
                 ) {
                     Icon(
                         imageVector = if (isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
@@ -417,7 +437,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF183B5B))
+                        .background(themeConfig.colors.elevatedSurface)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Cameraswitch,
@@ -433,7 +453,7 @@ fun VideoCallScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (isSpeakerOn) Color(0xFF183B5B) else Color.White)
+                        .background(if (isSpeakerOn) themeConfig.colors.elevatedSurface else Color.White)
                 ) {
                     Icon(
                         imageVector = Icons.Default.VolumeUp,

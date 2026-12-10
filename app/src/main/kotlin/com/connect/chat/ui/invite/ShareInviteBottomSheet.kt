@@ -31,19 +31,16 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,12 +63,12 @@ import com.connect.chat.data.invite.InviteShareChannel
 import com.connect.chat.data.local.models.InvitationRecord
 import com.connect.chat.data.local.models.InviteExpiryOption
 import com.connect.chat.data.local.models.InviteMethod
+import com.connect.chat.ui.components.ZeroTraceModalBottomSheet
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceRadius
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShareInviteBottomSheet(
     initialRecord: InvitationRecord,
@@ -86,7 +83,6 @@ fun ShareInviteBottomSheet(
     val tokens = LocalZeroTraceTokens.current
     val inviteManager = ConnectApp.instance.inviteManager
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var activeRecord by remember(initialRecord.id) { mutableStateOf(initialRecord) }
     var selectedExpiry by remember { mutableStateOf(InviteExpiryOption.DAYS_7) }
@@ -116,11 +112,10 @@ fun ShareInviteBottomSheet(
         }
     }
 
-    ModalBottomSheet(
+    ZeroTraceModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
-    ) {
+    ) { dismissSheet ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -155,7 +150,7 @@ fun ShareInviteBottomSheet(
                         color = tokens.secondaryText
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = dismissSheet) {
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText)
                 }
             }

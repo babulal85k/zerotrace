@@ -565,3 +565,46 @@ test("10. Profile photo visibility enforces EVERYONE, CONTACTS, NOBODY, and bloc
     isBlockedEitherDirection: true,
   }), false);
 });
+
+test("11. Rejects search, contact discovery, and verify when peopleSearchEnabled is false", async () => {
+  const fixture = makeUsersFixture();
+  fixture.system = { config: { peopleSearchEnabled: false } };
+  const db = createFakeRtdb(fixture);
+
+  await assert.rejects(
+    () => executeDiscoverableSearch({ db, requesterUid: "uid_requester", rawQuery: "alice_pub" }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+
+  await assert.rejects(
+    () => executeContactDiscovery({
+      db,
+      requesterUid: "uid_requester",
+      identifiers: [{ type: "EMAIL", value: "alice@zerotrace.app" }],
+    }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+
+  await assert.rejects(
+    () => verifyTargetDiscoverability({
+      db,
+      requesterUid: "uid_requester",
+      targetUid: "uid_public_all",
+    }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+});
+
+test("12. sanitizePublicSearchResult uses opaque avatarSeed instead of falling back to candidateUid", () => {
+  const uid = "AbCdEf1234567890GhIjKlMnOpQr";
+  const resultMissingSeed = sanitizePublicSearchResult(uid, { name: "Alice", username: "alice" }, CHANNEL.USERNAME);
+  assert.ok(resultMissingSeed.avatarSeed.startsWith("zt_"));
+  assert.notEqual(resultMissingSeed.avatarSeed, uid);
+
+  const resultUidSeed = sanitizePublicSearchResult(
+    uid,
+    { name: "Alice", username: "alice", avatarSeed: uid },
+    CHANNEL.USERNAME
+  );
+  assert.equal(resultUidSeed.avatarSeed, resultMissingSeed.avatarSeed);
+});

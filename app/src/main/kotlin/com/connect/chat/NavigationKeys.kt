@@ -68,3 +68,47 @@ data object BusinessAccount : NavKey
 
 @Serializable
 data object BusinessDiscovery : NavKey
+
+@Serializable
+data object SavedContacts : NavKey
+
+@Serializable
+data object AppearanceSettings : NavKey
+
+@Serializable
+data class GroupChat(
+    val groupId: String,
+    val groupName: String = ""
+) : NavKey
+
+@Serializable
+data object GroupCreate : NavKey
+
+@Serializable
+data class GroupDetails(
+    val groupId: String
+) : NavKey
+
+@Serializable
+data class GroupJoinPreview(
+    val tokenOrUrl: String
+) : NavKey
+
+@Serializable
+data object BotManager : NavKey
+
+@Serializable
+data object BotCreate : NavKey
+
+@Serializable
+data class BotConfig(
+    val botId: String
+) : NavKey
+
+@Serializable
+data class GroupCallRoute(
+    val callId: String = "",
+    val groupId: String,
+    val groupName: String = "",
+    val callType: String = "AUDIO"
+) : NavKey

@@ -16,7 +16,9 @@ import com.connect.chat.ConnectApp
 import com.connect.chat.R
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.DiscoverabilitySettings
+import com.connect.chat.monetization.BackendHttpException
 import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -48,9 +50,11 @@ sealed interface AuthState {
         val phoneNumber: String?,
         val email: String?,
         val statusMessage: String = "🔒 Storing chats strictly on this device",
-        val avatarSeed: String = uid,
+        val avatarSeed: String = PublicIdentityUtils.opaqueAvatarSeed(uid),
         val avatarPhotoPath: String? = null,
         val isSuperAdmin: Boolean = false,
+        val isBotAdmin: Boolean = false,
+        val adminRole: String = "user",
         val discoverability: DiscoverabilitySettings = DiscoverabilitySettings(),
         val profilePhotoVisibility: ProfilePhotoVisibility = ProfilePhotoVisibility.CONTACTS
     ) : AuthState
@@ -269,15 +273,22 @@ class AuthManager(
         val resolvedPhone = user.phoneNumber?.trim()?.takeIf { it.isNotBlank() }
             ?: savedSecondaryPhone
 
-        val handle = resolvedEmail.ifBlank { resolvedPhone }.ifBlank { user.uid }
-        val name = savedName.ifBlank {
-            user.displayName?.takeIf { it.isNotBlank() }
-                ?: resolvedPhone.takeIf { it.isNotBlank() }
-                ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }
-                ?: "ZeroTrace User"
-        }
+        val handle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = resolvedEmail.ifBlank { resolvedPhone },
+            email = resolvedEmail,
+            phoneNumber = resolvedPhone,
+            internalUid = user.uid
+        )
+        val name = PublicIdentityUtils.resolvePublicDisplayName(
+            name = savedName.ifBlank {
+                user.displayName?.takeIf { it.isNotBlank() }
+                    ?: resolvedPhone.takeIf { it.isNotBlank() }
+                    ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }
+            },
+            internalUid = user.uid
+        )
         val statusMessage = savedStatus.ifBlank { "🔒 Storing chats strictly on this device" }
-        val avatarSeed = savedAvatarSeed.ifBlank { user.uid }
+        val avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(user.uid, savedAvatarSeed)
         val discoverability = if (ConnectApp.isInitialized) {
             ConnectApp.instance.chatPreferences.bindDiscoverabilityUser(user.uid)
         } else {
@@ -290,7 +301,15 @@ class AuthManager(
         }
 
         scope.launch {
-            val isSuperAdmin = isUidLockedSuperAdmin(user.uid)
+            val claims = runCatching { user.getIdToken(false).await().claims }.getOrDefault(emptyMap())
+            val claimSuper = (claims["super_admin"] as? Boolean) == true || claims["role"]?.toString() == "super_admin"
+            val isSuperAdmin = claimSuper || isUidLockedSuperAdmin(user.uid)
+            val isBotAdmin = isSuperAdmin || claims["role"]?.toString() == "admin" || (claims["bot_admin"] as? Boolean) == true
+            val resolvedRole = when {
+                isSuperAdmin -> "super_admin"
+                isBotAdmin -> "admin"
+                else -> "user"
+            }
             val effectiveName = if (isSuperAdmin) savedName.ifBlank { user.displayName?.ifBlank { "Super Admin" } ?: "Super Admin" } else name
             if (!isSuperAdmin) {
                 repository.syncSignedInUser(
@@ -323,6 +342,8 @@ class AuthManager(
                 avatarSeed = avatarSeed,
                 avatarPhotoPath = savedAvatarPhoto,
                 isSuperAdmin = isSuperAdmin,
+                isBotAdmin = isBotAdmin,
+                adminRole = resolvedRole,
                 discoverability = discoverability,
                 profilePhotoVisibility = photoVisibility
             )
@@ -333,6 +354,27 @@ class AuthManager(
                     clearPhotoIfNull = false
                 )
             }
+        }
+    }
+
+    suspend fun refreshRoleClaims(forceRefresh: Boolean = true) {
+        val user = auth.currentUser ?: return
+        val claims = runCatching { user.getIdToken(forceRefresh).await().claims }.getOrDefault(emptyMap())
+        val claimSuper = (claims["super_admin"] as? Boolean) == true || claims["role"]?.toString() == "super_admin"
+        val isSuperAdmin = claimSuper || isUidLockedSuperAdmin(user.uid)
+        val isBotAdmin = isSuperAdmin || claims["role"]?.toString() == "admin" || (claims["bot_admin"] as? Boolean) == true
+        val resolvedRole = when {
+            isSuperAdmin -> "super_admin"
+            isBotAdmin -> "admin"
+            else -> "user"
+        }
+        val current = _authState.value
+        if (current is AuthState.Authenticated && current.uid == user.uid) {
+            _authState.value = current.copy(
+                isSuperAdmin = isSuperAdmin,
+                isBotAdmin = isBotAdmin,
+                adminRole = resolvedRole
+            )
         }
     }
 
@@ -659,13 +701,62 @@ class AuthManager(
         val uid = user.uid
         scope.launch(Dispatchers.IO) {
             try {
-                // 1. Delete user directory, presence, and transit entries from Firebase
-                onDeleteFirebaseData(uid)
+                // 1. Prefer atomic server-side deletion (RTDB + Firestore + Auth) when deployed
+                var serverDeleted = false
+                if (ConnectApp.isInitialized) {
+                    val backendRes = ConnectApp.instance.monetizationBackendClient.deleteUserAccount()
+                    if (backendRes.isSuccess) {
+                        serverDeleted = true
+                        runCatching { auth.signOut() }
+                    } else {
+                        val err = backendRes.exceptionOrNull()
+                        if (err is BackendHttpException) {
+                            when {
+                                err.errorCode == "RECENT_LOGIN_REQUIRED" -> {
+                                    withContext(Dispatchers.Main) {
+                                        onResult(
+                                            false,
+                                            "For security, please Sign Out and Sign In again before deleting your account."
+                                        )
+                                    }
+                                    return@launch
+                                }
+                                err.statusCode == 404 -> {
+                                    // Cloud Function not yet deployed; fall through to guarded client deletion
+                                }
+                                else -> throw err
+                            }
+                        } else if (err != null) {
+                            throw err
+                        }
+                    }
+                }
 
-                // 2. Delete Firebase Auth account
-                user.delete().await()
+                if (!serverDeleted) {
+                    // Check recent login BEFORE mutating RTDB directory so user is never left orphaned
+                    val tokenResult = user.getIdToken(false).await()
+                    val authTimeSec = tokenResult.authTimestamp
+                    val nowSec = System.currentTimeMillis() / 1000L
+                    if (authTimeSec > 0L && (nowSec - authTimeSec) > 300L) {
+                        withContext(Dispatchers.Main) {
+                            onResult(
+                                false,
+                                "For security, please Sign Out and Sign In again before deleting your account."
+                            )
+                        }
+                        return@launch
+                    }
 
-                // 3. Clear local device profile, SQLite vault, and lock preferences
+                    // Delete user directory, presence, invites, stats, and transit entries from Firebase
+                    onDeleteFirebaseData(uid)
+
+                    // Delete Firebase Auth account
+                    user.delete().await()
+                }
+
+                // 2. Clear local device profile, SQLite database (including contacts & vault), media, and lock preferences
+                val savedAvatarPath = prefs.getString("avatar_photo_$uid", null)
+                LocalMediaManager.deleteLocalVaultFile(context, savedAvatarPath)
                 prefs.edit()
                     .remove("name_$uid")
                     .remove("status_$uid")
@@ -673,8 +764,9 @@ class AuthManager(
                     .remove("avatar_photo_$uid")
                     .remove("email_$uid")
                     .remove("phone_$uid")
+                    .remove("last_force_disconnect_$uid")
                     .apply()
-                repository.clearDeviceData()
+                repository.clearAccountData()
                 onClearLocalLock()
                 try {
                     credentialManager.clearCredentialState(ClearCredentialStateRequest())
@@ -683,21 +775,21 @@ class AuthManager(
                 _emailAuthState.value = EmailAuthState.Idle
                 _googleAuthState.value = GoogleAuthState.Idle
                 _authState.value = AuthState.Unauthenticated
-                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
                     onResult(true, null)
                 }
             } catch (e: FirebaseAuthRecentLoginRequiredException) {
                 Log.w(TAG, "Recent login required for user deletion", e)
-                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
                     onResult(
                         false,
-                        "For security, please Sign Out and Sign In again before deleting your User ID."
+                        "For security, please Sign Out and Sign In again before deleting your account."
                     )
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to delete user account", e)
-                kotlinx.coroutines.withContext(Dispatchers.Main) {
-                    onResult(false, e.localizedMessage ?: "Failed to delete User ID.")
+                withContext(Dispatchers.Main) {
+                    onResult(false, e.localizedMessage ?: "Failed to delete account.")
                 }
             }
         }

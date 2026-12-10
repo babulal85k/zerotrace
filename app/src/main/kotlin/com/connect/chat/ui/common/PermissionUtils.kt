@@ -25,6 +25,14 @@ object PermissionUtils {
     fun hasVideoCallPermissions(context: Context): Boolean =
         hasMicPermission(context) && hasCameraPermission(context)
 
+    fun hasBluetoothConnectPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
     fun hasNotificationPermission(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -67,6 +75,22 @@ object PermissionUtils {
         Manifest.permission.RECORD_AUDIO,
         Manifest.permission.CAMERA
     )
+
+    fun bluetoothPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            emptyArray()
+        }
+
+    fun groupCallPermissions(isVideo: Boolean, includeBluetooth: Boolean = true): Array<String> {
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (isVideo) perms.add(Manifest.permission.CAMERA)
+        if (includeBluetooth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        return perms.toTypedArray()
+    }
 
     fun mediaAndFilePermissions(): Array<String> = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(

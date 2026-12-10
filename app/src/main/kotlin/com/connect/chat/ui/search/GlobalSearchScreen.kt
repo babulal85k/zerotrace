@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -66,7 +65,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -83,6 +81,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.FirebaseConnectionStatus
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
@@ -96,6 +95,7 @@ import com.connect.chat.ui.components.SkeletonConversationList
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
@@ -120,6 +120,8 @@ fun GlobalSearchScreen(
     onStartCall: (contact: Contact, callType: CallType) -> Unit
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
     val tokens = LocalZeroTraceTokens.current
     val app = ConnectApp.instance
     val repository = app.repository
@@ -134,6 +136,10 @@ fun GlobalSearchScreen(
     val contactPresence by relayManager.contactPresence.collectAsStateWithLifecycle()
     val contactAvatarPhotos by relayManager.contactAvatarPhotos.collectAsStateWithLifecycle()
     val searchRevision by relayManager.searchRevision.collectAsStateWithLifecycle()
+    val systemConfig by relayManager.systemConfig.collectAsStateWithLifecycle()
+    val peopleSearchEnabled = systemConfig.peopleSearchEnabled
+    val callsEnabled = systemConfig.callsEnabled
+    val videoCallsEnabled = systemConfig.callsEnabled && systemConfig.videoCallsEnabled
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var resumeCounter by remember { mutableIntStateOf(0) }
@@ -199,7 +205,13 @@ fun GlobalSearchScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
-    LaunchedEffect(query, searchRevision, resumeCounter, blockedIds) {
+    LaunchedEffect(peopleSearchEnabled) {
+        if (!peopleSearchEnabled && selectedScope == SearchScopeFilter.DIRECTORY) {
+            selectedScope = SearchScopeFilter.ALL
+        }
+    }
+
+    LaunchedEffect(query, searchRevision, resumeCounter, blockedIds, peopleSearchEnabled) {
         val trimmed = query.trim()
         searchError = null
         // Clear previous directory results immediately so stale results are never shown during re-query
@@ -213,7 +225,7 @@ fun GlobalSearchScreen(
         delay(320L)
         messageMatches = repository.searchMessages(trimmed)
 
-        if (isEligibleRemoteQuery(trimmed)) {
+        if (peopleSearchEnabled && isEligibleRemoteQuery(trimmed)) {
             isLoadingRemote = true
             val channel = resolveChannelForQuery(trimmed)
             runCatching {
@@ -256,7 +268,8 @@ fun GlobalSearchScreen(
     val showChats = selectedScope == SearchScopeFilter.ALL || selectedScope == SearchScopeFilter.CONVERSATIONS
     val showContacts = selectedScope == SearchScopeFilter.ALL || selectedScope == SearchScopeFilter.CONTACTS
     val showMessages = selectedScope == SearchScopeFilter.ALL || selectedScope == SearchScopeFilter.MESSAGES
-    val showDirectory = selectedScope == SearchScopeFilter.ALL || selectedScope == SearchScopeFilter.DIRECTORY
+    val showDirectory = peopleSearchEnabled &&
+        (selectedScope == SearchScopeFilter.ALL || selectedScope == SearchScopeFilter.DIRECTORY)
 
     val visibleConvs = if (showChats) matchingConversations else emptyList()
     val visibleContacts = if (showContacts) matchingContacts else emptyList()
@@ -277,17 +290,13 @@ fun GlobalSearchScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(tokens.secondaryBg.copy(alpha = 0.96f), tokens.mainBg.copy(alpha = 0.88f))
-                            )
-                        )
+                        .background(themeConfig.gradients.headerBrush)
                         .statusBarsPadding()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = dims.screenHorizontalPadding, vertical = dims.headerVerticalPadding + 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -394,7 +403,6 @@ fun GlobalSearchScreen(
                     .fillMaxSize()
                     .padding(paddingValues)
                     .imePadding()
-                    .navigationBarsPadding()
             ) {
                 Row(
                     modifier = Modifier
@@ -403,7 +411,9 @@ fun GlobalSearchScreen(
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SearchScopeFilter.entries.forEach { scopeItem ->
+                    SearchScopeFilter.entries
+                        .filter { it != SearchScopeFilter.DIRECTORY || peopleSearchEnabled }
+                        .forEach { scopeItem ->
                         val isScopeSelected = selectedScope == scopeItem
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -471,12 +481,12 @@ fun GlobalSearchScreen(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(dims.screenHorizontalPadding),
+                    verticalArrangement = Arrangement.spacedBy(dims.sectionGap)
                 ) {
                     if (query.isBlank()) {
                         if (recentSearches.isNotEmpty()) {
-                            item(key = "recent_header") {
+                            item(key = "recent_header", contentType = "section_header") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -488,7 +498,7 @@ fun GlobalSearchScreen(
                                     }
                                 }
                             }
-                            items(recentSearches, key = { "recent_$it" }) { item ->
+                            items(recentSearches, key = { "recent_$it" }, contentType = { "recent_query" }) { item ->
                                 GlassCard(
                                     shape = ZeroTraceRadius.cardShape,
                                     modifier = Modifier
@@ -521,7 +531,7 @@ fun GlobalSearchScreen(
                             }
                         }
 
-                        item(key = "suggestions_header") {
+                        item(key = "suggestions_header", contentType = "section_header") {
                             ZeroTraceSectionTag(
                                 label = if (savedContacts.isNotEmpty()) "Saved Contacts" else "Quick Access",
                                 trailing = if (savedContacts.isNotEmpty()) "${savedContacts.size}" else null,
@@ -530,7 +540,7 @@ fun GlobalSearchScreen(
                         }
 
                         if (savedContacts.isEmpty()) {
-                            item(key = "search_tips") {
+                            item(key = "search_tips", contentType = "search_tips") {
                                 GlassCard(shape = ZeroTraceRadius.cardShape) {
                                     Column(modifier = Modifier.padding(18.dp)) {
                                         Text(
@@ -550,7 +560,7 @@ fun GlobalSearchScreen(
                                 }
                             }
                         } else {
-                            items(savedContacts, key = { "suggest_${it.id}" }) { contact ->
+                            items(savedContacts, key = { "suggest_${it.id}" }, contentType = { "contact_result" }) { contact ->
                                 SearchContactCard(
                                     contact = contact,
                                     isOnline = contactPresence[contact.id]?.isOnline ?: false,
@@ -564,6 +574,8 @@ fun GlobalSearchScreen(
                                     },
                                     onAudioCall = { onStartCall(contact, CallType.AUDIO) },
                                     onVideoCall = { onStartCall(contact, CallType.VIDEO) },
+                                    callsEnabled = callsEnabled,
+                                    videoCallsEnabled = videoCallsEnabled,
                                     onSave = {}
                                 )
                             }
@@ -598,10 +610,10 @@ fun GlobalSearchScreen(
                         }
 
                         if (visibleContacts.isNotEmpty()) {
-                            item(key = "sec_contacts") {
+                            item(key = "sec_contacts", contentType = "section_header") {
                                 ZeroTraceSectionTag("Saved Contacts", trailing = "${visibleContacts.size}", modifier = Modifier.fillMaxWidth())
                             }
-                            items(visibleContacts, key = { "sc_${it.id}" }) { contact ->
+                            items(visibleContacts, key = { "sc_${it.id}" }, contentType = { "contact_result" }) { contact ->
                                 SearchContactCard(
                                     contact = contact,
                                     isOnline = contactPresence[contact.id]?.isOnline ?: false,
@@ -622,16 +634,18 @@ fun GlobalSearchScreen(
                                         chatPreferences.addRecentSearch(query)
                                         onStartCall(contact, CallType.VIDEO)
                                     },
+                                    callsEnabled = callsEnabled,
+                                    videoCallsEnabled = videoCallsEnabled,
                                     onSave = {}
                                 )
                             }
                         }
 
                         if (visibleConvs.isNotEmpty()) {
-                            item(key = "sec_convs") {
+                            item(key = "sec_convs", contentType = "section_header") {
                                 ZeroTraceSectionTag("Conversations", trailing = "${visibleConvs.size}", modifier = Modifier.fillMaxWidth())
                             }
-                            items(visibleConvs, key = { "sconv_${it.id}" }) { conv ->
+                            items(visibleConvs, key = { "sconv_${it.id}" }, contentType = { "conv_result" }) { conv ->
                                 GlassCard(
                                     shape = ZeroTraceRadius.cardShape,
                                     modifier = Modifier
@@ -689,10 +703,10 @@ fun GlobalSearchScreen(
                         }
 
                         if (visibleMessages.isNotEmpty()) {
-                            item(key = "sec_msgs") {
+                            item(key = "sec_msgs", contentType = "section_header") {
                                 ZeroTraceSectionTag("Messages", trailing = "${visibleMessages.size}", modifier = Modifier.fillMaxWidth())
                             }
-                            items(visibleMessages, key = { "smsg_${it.first.id}" }) { (msg, conv) ->
+                            items(visibleMessages, key = { "smsg_${it.first.id}" }, contentType = { "msg_result" }) { (msg, conv) ->
                                 GlassCard(
                                     shape = ZeroTraceRadius.cardShape,
                                     modifier = Modifier
@@ -739,10 +753,10 @@ fun GlobalSearchScreen(
                         }
 
                         if (visibleDirectory.isNotEmpty()) {
-                            item(key = "sec_dir") {
+                            item(key = "sec_dir", contentType = "section_header") {
                                 ZeroTraceSectionTag("ZeroTrace Directory", trailing = "${visibleDirectory.size}", modifier = Modifier.fillMaxWidth())
                             }
-                            items(visibleDirectory, key = { "sdir_${it.id}" }) { remote ->
+                            items(visibleDirectory, key = { "sdir_${it.id}" }, contentType = { "dir_result" }) { remote ->
                                 SearchContactCard(
                                     contact = remote,
                                     isOnline = false,
@@ -770,11 +784,17 @@ fun GlobalSearchScreen(
                                             val saved = remote.copy(isSaved = true)
                                             val convId = repository.startOrGetConversation(saved)
                                             val me = repository.getCurrentUser()
-                                            val myId = me.email ?: me.phoneNumber ?: me.phoneOrHandle
+                                            val myHandle = PublicIdentityUtils.resolvePublicHandle(
+                                                phoneOrHandle = me.phoneOrHandle,
+                                                email = me.email,
+                                                phoneNumber = me.phoneNumber,
+                                                internalUid = me.id
+                                            )
+                                            val senderLabel = if (myHandle.isNotBlank()) "${me.name} ($myHandle)" else me.name
                                             val invite = repository.sendMessage(
                                                 conversationId = convId,
                                                 recipientId = saved.id,
-                                                content = "👋 ${me.name} ($myId) saved your ZeroTrace ID. Save theirs to chat & video call!",
+                                                content = "👋 $senderLabel added you as a ZeroTrace contact. Save them back to chat & video call!",
                                                 type = MessageType.SYSTEM
                                             )
                                             relayManager.sendTransitMessage(invite, saved.id)
@@ -826,6 +846,7 @@ fun GlobalSearchScreen(
                                 surface = AdSurface.DISCOVER_PEOPLE,
                                 entitlementService = app.entitlementService,
                                 adManager = app.adManager,
+                                adUnitId = com.connect.chat.monetization.ConsentAndAdManager.SEARCH_BANNER_AD_UNIT_ID,
                                 cardColor = tokens.surface,
                                 borderColor = tokens.divider,
                                 primaryTextColor = tokens.primaryText,
@@ -846,6 +867,8 @@ private fun SearchContactCard(
     isOnline: Boolean,
     photoPath: String?,
     isSaved: Boolean,
+    callsEnabled: Boolean = true,
+    videoCallsEnabled: Boolean = true,
     onChat: () -> Unit,
     onAudioCall: () -> Unit,
     onVideoCall: () -> Unit,
@@ -853,15 +876,22 @@ private fun SearchContactCard(
 ) {
     val tokens = LocalZeroTraceTokens.current
     val subtitle = if (isSaved) {
-        listOfNotNull(
-            contact.email.takeIf { it.isNotBlank() },
-            contact.phoneNumber.takeIf { it.isNotBlank() }
-        ).distinct().joinToString(" • ").ifBlank { contact.phoneOrHandle }
+        PublicIdentityUtils.formatContactSubtitle(
+            phoneOrHandle = contact.phoneOrHandle,
+            email = contact.email,
+            phoneNumber = contact.phoneNumber,
+            internalUid = contact.id
+        )
     } else {
         listOfNotNull(
-            contact.phoneOrHandle.takeIf { it.isNotBlank() },
+            PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = contact.phoneOrHandle,
+                email = contact.email,
+                phoneNumber = contact.phoneNumber,
+                internalUid = contact.id
+            ).takeIf { it.isNotBlank() },
             contact.statusMessage.takeIf { it.isNotBlank() }
-        ).joinToString(" • ")
+        ).joinToString(" • ").ifBlank { PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME }
     }
 
     GlassCard(
@@ -879,7 +909,7 @@ private fun SearchContactCard(
         ) {
             AvatarView(
                 name = contact.name,
-                seed = contact.avatarSeed.ifBlank { contact.id },
+                seed = PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
                 size = 46.dp,
                 isOnline = isOnline,
                 photoPath = photoPath
@@ -906,11 +936,15 @@ private fun SearchContactCard(
                 IconButton(onClick = onChat, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chat", tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = onAudioCall, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onVideoCall, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+                if (callsEnabled) {
+                    IconButton(onClick = onAudioCall, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.Call, contentDescription = "Voice Call", tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
+                    }
+                    if (videoCallsEnabled) {
+                        IconButton(onClick = onVideoCall, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+                        }
+                    }
                 }
             } else {
                 Button(
@@ -925,7 +959,7 @@ private fun SearchContactCard(
                 ) {
                     Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Save ID", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Add Contact", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

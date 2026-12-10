@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Business
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Visibility
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -106,6 +109,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
+import com.connect.chat.data.ai.SmartReplyStyle
 import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.firebase.FirebaseConnectionStatus
 import com.connect.chat.data.local.AccentColorOption
@@ -114,6 +118,7 @@ import com.connect.chat.data.local.ChatPreferences
 import com.connect.chat.data.local.ChatWallpaperOption
 import com.connect.chat.data.local.FontScaleOption
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.ThemeModeOption
 import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.DiscoverabilityVisibility
@@ -121,6 +126,7 @@ import com.connect.chat.data.local.models.ProfilePhotoVisibility
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.monetization.model.MonetizationFeature
 import com.connect.chat.service.ConnectBackgroundService
+import com.connect.chat.ui.chat.SmartReplyConsentDialog
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.BiometricHelper
 import com.connect.chat.ui.common.PermissionUtils
@@ -129,7 +135,9 @@ import com.connect.chat.ui.common.getAvatarColor
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.subscription.ProUpgradeSheet
+import com.connect.chat.ui.theme.AnimationLevel
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
@@ -160,17 +168,21 @@ fun SettingsTabContent(
     onUpdateContactIds: (email: String?, phone: String?) -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit,
+    isDeletingAccount: Boolean = false,
     onUpdateDiscoverability: ((DiscoverabilitySettings) -> Unit)? = null,
     onUpdateProfilePhotoVisibility: ((ProfilePhotoVisibility) -> Unit)? = null,
     onOpenInviteFriends: () -> Unit = {},
     onOpenPlans: () -> Unit = {},
     onOpenSubscriptionStatus: () -> Unit = {},
     onOpenBusinessAccount: () -> Unit = {},
-    onOpenBusinessDiscovery: () -> Unit = {}
+    onOpenBusinessDiscovery: () -> Unit = {},
+    onOpenAppearanceSettings: () -> Unit = {},
+    onOpenBotManager: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findSettingsActivity() }
     val tokens = LocalZeroTraceTokens.current
+    val themeConfig = LocalThemeConfig.current
     val uriHandler = LocalUriHandler.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = ConnectApp.instance
@@ -183,8 +195,9 @@ fun SettingsTabContent(
     val userEmail = authed?.email.orEmpty()
     val userPhone = authed?.phoneNumber.orEmpty()
     val handle = userEmail.ifBlank { userPhone }.ifBlank { "Local Account" }
-    val uid = authed?.uid ?: "Not signed in"
-    val currentAvatarSeed = authed?.avatarSeed ?: uid
+    val internalUid = authed?.uid.orEmpty()
+    val defaultOpaqueSeed = PublicIdentityUtils.opaqueAvatarSeed(internalUid)
+    val currentAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(internalUid, authed?.avatarSeed)
     val avatarPhotoPath = authed?.avatarPhotoPath
 
     val isBgServiceRunning by ConnectBackgroundService.isRunning.collectAsStateWithLifecycle()
@@ -197,13 +210,13 @@ fun SettingsTabContent(
     val shareLastSeen by chatPreferences.shareLastSeen.collectAsStateWithLifecycle()
     val autoDownloadMedia by chatPreferences.autoDownloadMedia.collectAsStateWithLifecycle()
     val defaultDisappearing by chatPreferences.defaultDisappearingTimer.collectAsStateWithLifecycle()
-    val themeMode by chatPreferences.themeMode.collectAsStateWithLifecycle()
     val accentColor by chatPreferences.accentColor.collectAsStateWithLifecycle()
     val wallpaper by chatPreferences.chatWallpaper.collectAsStateWithLifecycle()
-    val fontScale by chatPreferences.fontScale.collectAsStateWithLifecycle()
     val reduceAnimations by chatPreferences.reduceAnimations.collectAsStateWithLifecycle()
+    val themeCustomization by app.themeManager.customization.collectAsStateWithLifecycle()
     val discoverability by chatPreferences.discoverabilitySettings.collectAsStateWithLifecycle()
     val profilePhotoVisibility by chatPreferences.profilePhotoVisibility.collectAsStateWithLifecycle()
+    val smartReplySettings by chatPreferences.smartReplySettings.collectAsStateWithLifecycle()
     val blockedContacts by repository.getBlockedContactsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val storageStats by repository.getStorageStatsFlow().collectAsStateWithLifecycle(
         initialValue = StorageStats(0, 0, 0, 0L, 0L)
@@ -213,7 +226,6 @@ fun SettingsTabContent(
     val verifiedEntitlements by app.entitlementService.entitlements.collectAsStateWithLifecycle()
     val adConfig by app.entitlementService.adConfiguration.collectAsStateWithLifecycle()
     val consentPrefs by app.adManager.consentPreferences.collectAsStateWithLifecycle()
-    val hasPremiumThemes = verifiedEntitlements.hasFeature(MonetizationFeature.PREMIUM_THEMES)
     val hasDisappearingTimers = verifiedEntitlements.hasFeature(MonetizationFeature.DISAPPEARING_TIMERS)
     val hasLiveText = verifiedEntitlements.hasFeature(MonetizationFeature.LIVE_TEXT)
 
@@ -263,6 +275,8 @@ fun SettingsTabContent(
     var showLinkedDevicesDialog by remember { mutableStateOf(false) }
     var showWhoCanFindMeDialog by remember { mutableStateOf(false) }
     var showProfilePhotoVisibilityDialog by remember { mutableStateOf(false) }
+    var showSmartReplyConsentDialog by remember { mutableStateOf(false) }
+    var showSmartReplyStyleDialog by remember { mutableStateOf(false) }
     var proUpgradeFeature by remember { mutableStateOf<String?>(null) }
 
     var nameDraft by remember(displayName) { mutableStateOf(displayName) }
@@ -271,8 +285,8 @@ fun SettingsTabContent(
     var phoneDraft by remember(userPhone) { mutableStateOf(userPhone) }
     var avatarSeedDraft by remember(currentAvatarSeed) { mutableStateOf(currentAvatarSeed) }
 
-    val presetAvatarSeeds = remember(uid) {
-        listOf(uid, "blue_0", "cyan_1", "navy_2", "sky_3", "cobalt_4", "arctic_5")
+    val presetAvatarSeeds = remember(defaultOpaqueSeed) {
+        listOf(defaultOpaqueSeed, "blue_0", "cyan_1", "navy_2", "sky_3", "cobalt_4", "arctic_5")
     }
 
     if (showEditProfileDialog) {
@@ -341,7 +355,7 @@ fun SettingsTabContent(
     if (showEditIdsDialog) {
         AlertDialog(
             onDismissRequest = { showEditIdsDialog = false },
-            title = { Text("Searchable ZeroTrace IDs", fontWeight = FontWeight.Bold) },
+            title = { Text("Searchable Identifiers", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Contacts can look up your account using these identifiers.", fontSize = 12.sp, color = tokens.secondaryText)
@@ -426,10 +440,12 @@ fun SettingsTabContent(
     if (showThemeDialog) {
         val entries = ThemeModeOption.entries
         OptionPickerDialog(
-            title = "Theme",
-            options = entries.map { it.label to (it == themeMode) },
+            title = "Brightness Mode",
+            options = entries.map { it.label to (it == themeCustomization.themeMode) },
             onSelect = { idx ->
-                chatPreferences.setThemeMode(entries[idx])
+                val chosen = entries[idx]
+                chatPreferences.setThemeMode(chosen)
+                app.themeManager.setThemeMode(chosen)
                 showThemeDialog = false
             },
             onDismiss = { showThemeDialog = false }
@@ -442,7 +458,9 @@ fun SettingsTabContent(
             title = "Accent Color",
             options = entries.map { it.label to (it == accentColor) },
             onSelect = { idx ->
-                chatPreferences.setAccentColor(entries[idx])
+                val chosen = entries[idx]
+                chatPreferences.setAccentColor(chosen)
+                app.themeManager.setCustomPrimaryAccent(chosen.hex)
                 showAccentDialog = false
             },
             onDismiss = { showAccentDialog = false }
@@ -466,12 +484,40 @@ fun SettingsTabContent(
         val entries = FontScaleOption.entries
         OptionPickerDialog(
             title = "Font Size",
-            options = entries.map { it.label to (it == fontScale) },
+            options = entries.map { it.label to (it == themeCustomization.fontScale) },
             onSelect = { idx ->
-                chatPreferences.setFontScale(entries[idx])
+                val chosen = entries[idx]
+                chatPreferences.setFontScale(chosen)
+                app.themeManager.setFontScale(chosen)
                 showFontScaleDialog = false
             },
             onDismiss = { showFontScaleDialog = false }
+        )
+    }
+
+    if (showSmartReplyStyleDialog) {
+        val entries = SmartReplyStyle.entries
+        OptionPickerDialog(
+            title = "Smart Reply Style",
+            options = entries.map { "${it.label} — ${it.description}" to (it == smartReplySettings.preferredStyle) },
+            onSelect = { idx ->
+                chatPreferences.setSmartReplyStyle(entries[idx])
+                showSmartReplyStyleDialog = false
+            },
+            onDismiss = { showSmartReplyStyleDialog = false }
+        )
+    }
+
+    if (showSmartReplyConsentDialog) {
+        SmartReplyConsentDialog(
+            onGrantConsentAndContinue = {
+                chatPreferences.grantSmartReplyConsent()
+                chatPreferences.setSmartReplyEnabled(true)
+                showSmartReplyConsentDialog = false
+            },
+            onDecline = {
+                showSmartReplyConsentDialog = false
+            }
         )
     }
 
@@ -566,19 +612,35 @@ fun SettingsTabContent(
 
     if (showDeleteAccountConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeleteAccountConfirm = false },
-            title = { Text("Delete Your ZeroTrace User ID?") },
-            text = { Text("This permanently deletes your Firebase User ID, directory listing, and all local chats, call logs, and encrypted Vault files on this device.") },
+            onDismissRequest = { if (!isDeletingAccount) showDeleteAccountConfirm = false },
+            title = { Text("Delete Your ZeroTrace Account?") },
+            text = { Text("This permanently deletes your ZeroTrace account, directory listing, and all local chats, call logs, and encrypted Vault files on this device.") },
             confirmButton = {
                 Button(
+                    enabled = !isDeletingAccount,
                     onClick = {
                         showDeleteAccountConfirm = false
                         onDeleteAccount()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.error)
-                ) { Text("Delete Permanently") }
+                ) {
+                    if (isDeletingAccount) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Delete Permanently")
+                }
             },
-            dismissButton = { TextButton(onClick = { showDeleteAccountConfirm = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingAccount,
+                    onClick = { showDeleteAccountConfirm = false }
+                ) { Text("Cancel") }
+            }
         )
     }
 
@@ -665,10 +727,16 @@ fun SettingsTabContent(
         defaultDisappearing > 0L
     ).count { it }
 
+    val dims = themeConfig.dimensions
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(
+            start = dims.screenHorizontalPadding,
+            end = dims.screenHorizontalPadding,
+            top = 8.dp,
+            bottom = dims.listBottomContentPadding
+        ),
+        verticalArrangement = Arrangement.spacedBy(dims.sectionGap)
     ) {
         // Privacy & Security Telemetry Dashboard Banner
         item(key = "security_telemetry_banner") {
@@ -822,20 +890,22 @@ fun SettingsTabContent(
                                 subtitle = "View active entitlements, renewal & restore purchases",
                                 onClick = onOpenSubscriptionStatus
                             )
-                            HorizontalDivider(color = tokens.divider)
-                            SettingsNavRow(
-                                icon = Icons.Default.Business,
-                                title = "Business Account & Team",
-                                subtitle = if (verifiedEntitlements.businessId.isNotBlank()) "Manage team seats, auto-replies & analytics" else "Create or join a ZeroTrace Business workspace",
-                                onClick = onOpenBusinessAccount
-                            )
-                            HorizontalDivider(color = tokens.divider)
-                            SettingsNavRow(
-                                icon = Icons.Default.Storefront,
-                                title = "Business Directory",
-                                subtitle = "Browse verified public ZeroTrace Business accounts",
-                                onClick = onOpenBusinessDiscovery
-                            )
+                            if (systemConfig.businessFeaturesEnabled) {
+                                HorizontalDivider(color = tokens.divider)
+                                SettingsNavRow(
+                                    icon = Icons.Default.Business,
+                                    title = "Business Account & Team",
+                                    subtitle = if (verifiedEntitlements.businessId.isNotBlank()) "Manage team seats, auto-replies & analytics" else "Create or join a ZeroTrace Business workspace",
+                                    onClick = onOpenBusinessAccount
+                                )
+                                HorizontalDivider(color = tokens.divider)
+                                SettingsNavRow(
+                                    icon = Icons.Default.Storefront,
+                                    title = "Business Directory",
+                                    subtitle = "Browse verified public ZeroTrace Business accounts",
+                                    onClick = onOpenBusinessDiscovery
+                                )
+                            }
                             HorizontalDivider(color = tokens.divider)
                             SettingsNavRow(
                                 icon = Icons.Default.PrivacyTip,
@@ -878,6 +948,29 @@ fun SettingsTabContent(
                                     }
                                 }
                             }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ADMIN BOT MANAGEMENT (Visible only for Bot Admins / Super Admins)
+        if (authed?.isBotAdmin == true || authed?.isSuperAdmin == true) {
+            item(key = "cat_admin_bots") {
+                ZeroTraceSectionTag(label = "Administration", trailing = "Bot Manager")
+            }
+            item(key = "card_admin_bots") {
+                GlassCard(
+                    shape = ZeroTraceRadius.elevatedCardShape,
+                    elevated = true,
+                    selected = true
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        SettingsNavRow(
+                            icon = Icons.Default.SmartToy,
+                            title = "Admin Bot Management",
+                            subtitle = "Create, configure, attach & bulk-manage group automation bots",
+                            onClick = onOpenBotManager
                         )
                     }
                 }
@@ -936,13 +1029,15 @@ fun SettingsTabContent(
                         subtitle = "Manage display name, bio, photo & profile QR",
                         onClick = onOpenProfile
                     )
-                    HorizontalDivider(color = tokens.divider)
-                    SettingsNavRow(
-                        icon = Icons.Default.PersonAdd,
-                        title = "Invite Friends",
-                        subtitle = "Share invite links, QR pass, referral code & track status",
-                        onClick = onOpenInviteFriends
-                    )
+                    if (systemConfig.invitesEnabled) {
+                        HorizontalDivider(color = tokens.divider)
+                        SettingsNavRow(
+                            icon = Icons.Default.PersonAdd,
+                            title = "Invite Friends",
+                            subtitle = "Share invite links, QR pass, referral code & track status",
+                            onClick = onOpenInviteFriends
+                        )
+                    }
                     HorizontalDivider(color = tokens.divider)
                     Row(
                         modifier = Modifier
@@ -1185,30 +1280,137 @@ fun SettingsTabContent(
                         subtitle = if (blockedContacts.isEmpty()) "None blocked" else "${blockedContacts.size} blocked",
                         onClick = onOpenBlockedContacts
                     )
-                    HorizontalDivider(color = tokens.divider)
-                    SettingsNavRow(
-                        icon = Icons.Default.Schedule,
-                        title = "Disappearing Messages (Default)",
-                        subtitle = if (hasDisappearingTimers) formatTimerLabel(defaultDisappearing) else "Plus or Pro required",
-                        onClick = {
-                            if (hasDisappearingTimers) showDisappearingDialog = true
-                            else proUpgradeFeature = "Disappearing Messages Timer"
-                        }
-                    )
-                    HorizontalDivider(color = tokens.divider)
-                    SettingsSwitchRow(
-                        icon = Icons.Default.Bolt,
-                        title = "Real-Time Live Text (Default)",
-                        subtitle = if (hasLiveText) "Stream typed text live & auto-send without tapping Send" else "Plus or Pro required for Live Text",
-                        checked = defaultRealtimeText && hasLiveText,
-                        onCheckedChange = { enabled ->
-                            if (enabled && !hasLiveText) {
-                                proUpgradeFeature = "Real-Time Live Text"
+                    if (systemConfig.disappearingMessagesEnabled) {
+                        HorizontalDivider(color = tokens.divider)
+                        SettingsNavRow(
+                            icon = Icons.Default.Schedule,
+                            title = "Disappearing Messages (Default)",
+                            subtitle = if (hasDisappearingTimers) formatTimerLabel(defaultDisappearing) else "Plus or Pro required",
+                            onClick = {
+                                if (hasDisappearingTimers) showDisappearingDialog = true
+                                else proUpgradeFeature = "Disappearing Messages Timer"
+                            }
+                        )
+                    }
+                    if (systemConfig.liveTypingEnabled) {
+                        HorizontalDivider(color = tokens.divider)
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Bolt,
+                            title = "Real-Time Live Text (Default)",
+                            subtitle = if (hasLiveText) "Stream typed text live & auto-send without tapping Send" else "Plus or Pro required for Live Text",
+                            checked = defaultRealtimeText && hasLiveText,
+                            onCheckedChange = { enabled ->
+                                if (enabled && !hasLiveText) {
+                                    proUpgradeFeature = "Real-Time Live Text"
+                                } else {
+                                    chatPreferences.setDefaultRealtimeText(enabled)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // SMART REPLIES (CLOUD AI)
+        if (systemConfig.smartRepliesEnabled) {
+            item(key = "cat_smart_replies") {
+                ZeroTraceSectionTag(label = "Smart Replies (Cloud AI)")
+            }
+            item(key = "card_smart_replies") {
+                GlassCard(shape = ZeroTraceRadius.cardShape) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        SettingsSwitchRow(
+                            icon = Icons.Default.AutoAwesome,
+                            title = "Enable Smart Replies",
+                            subtitle = if (smartReplySettings.enabled && smartReplySettings.consentGranted) {
+                                "Show manual Smart Reply suggestions in chat"
                             } else {
-                                chatPreferences.setDefaultRealtimeText(enabled)
+                                "Opt-in Cloud AI reply suggestions (never auto-sent)"
+                            },
+                            checked = smartReplySettings.enabled && smartReplySettings.consentGranted,
+                            onCheckedChange = { enabled ->
+                                if (enabled && !smartReplySettings.consentGranted) {
+                                    showSmartReplyConsentDialog = true
+                                } else {
+                                    chatPreferences.setSmartReplyEnabled(enabled)
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = tokens.divider)
+                        SettingsNavRow(
+                            icon = Icons.Default.Edit,
+                            title = "Preferred Reply Style",
+                            subtitle = "${smartReplySettings.preferredStyle.label} • ${smartReplySettings.preferredStyle.description}",
+                            onClick = { showSmartReplyStyleDialog = true }
+                        )
+                        HorizontalDivider(color = tokens.divider)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SettingsIconBadge(
+                                icon = Icons.Default.PrivacyTip,
+                                tint = if (smartReplySettings.consentGranted) tokens.success else tokens.secondaryText
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Cloud AI Consent",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.primaryText
+                                    )
+                                    ZeroTraceStatusChip(
+                                        text = if (smartReplySettings.consentGranted) "GRANTED" else "NOT GRANTED",
+                                        accent = if (smartReplySettings.consentGranted) tokens.success else tokens.secondaryText
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "When you tap Smart Reply, up to 8 recent text messages from only that chat are processed via Firebase + Google Gemini. Media, files & Vault items are never sent.",
+                                    fontSize = 11.5.sp,
+                                    color = tokens.secondaryText,
+                                    lineHeight = 15.5.sp
+                                )
                             }
                         }
-                    )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showSmartReplyConsentDialog = true }) {
+                                Text(
+                                    text = "Review AI Disclosure",
+                                    color = tokens.primaryAccent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            if (smartReplySettings.consentGranted) {
+                                TextButton(onClick = {
+                                    chatPreferences.revokeSmartReplyConsent()
+                                    Toast.makeText(context, "Cloud AI Smart Reply consent revoked.", Toast.LENGTH_SHORT).show()
+                                }) {
+                                    Text(
+                                        text = "Revoke Consent",
+                                        color = tokens.error,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1243,7 +1445,13 @@ fun SettingsTabContent(
                     SettingsSwitchRow(
                         icon = Icons.Default.Shield,
                         title = "Vault Lock",
-                        subtitle = if (isVaultLockEnabled) "Vault tab requires unlock" else "Lock Vault separately from chats",
+                        subtitle = if (!systemConfig.vaultEnabled) {
+                            "Vault tab disabled by administrator • lock preference kept"
+                        } else if (isVaultLockEnabled) {
+                            "Vault tab requires unlock"
+                        } else {
+                            "Lock Vault separately from chats"
+                        },
                         checked = isVaultLockEnabled,
                         onCheckedChange = { checked ->
                             if (checked) {
@@ -1374,42 +1582,37 @@ fun SettingsTabContent(
             ZeroTraceSectionTag(label = "Appearance")
         }
         item(key = "card_appearance") {
-            GlassCard(shape = ZeroTraceRadius.cardShape) {
+            GlassCard(shape = themeConfig.shapes.cardShape) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     SettingsNavRow(
                         icon = Icons.Default.Palette,
-                        title = "Theme",
-                        subtitle = if (hasPremiumThemes) themeMode.label else "${themeMode.label} • Plus/Pro",
-                        onClick = {
-                            if (hasPremiumThemes) showThemeDialog = true
-                            else proUpgradeFeature = "Custom Themes"
-                        }
+                        title = "Appearance & Theme Engine",
+                        subtitle = "${themeCustomization.themeId.displayName} • ${themeCustomization.animationLevel.label} • ${themeCustomization.density.label}",
+                        onClick = onOpenAppearanceSettings
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(
                         icon = Icons.Default.ColorLens,
-                        title = "Accent Color",
-                        subtitle = if (hasPremiumThemes) accentColor.label else "${accentColor.label} • Plus/Pro",
-                        onClick = {
-                            if (hasPremiumThemes) showAccentDialog = true
-                            else proUpgradeFeature = "Custom Accent Colors"
-                        }
+                        title = "Brightness Mode",
+                        subtitle = themeCustomization.themeMode.label,
+                        onClick = { showThemeDialog = true }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(
                         icon = Icons.Default.Wallpaper,
                         title = "Chat Wallpaper",
-                        subtitle = if (hasPremiumThemes) wallpaper.label else "${wallpaper.label} • Plus/Pro",
-                        onClick = {
-                            if (hasPremiumThemes) showWallpaperDialog = true
-                            else proUpgradeFeature = "Custom Chat Wallpapers"
-                        }
+                        subtitle = if (!themeCustomization.chatWallpaperPath.isNullOrBlank()) {
+                            "Custom Local Photo (${(themeCustomization.chatWallpaperDimAlpha * 100).toInt()}% dim)"
+                        } else {
+                            wallpaper.label
+                        },
+                        onClick = { showWallpaperDialog = true }
                     )
                     HorizontalDivider(color = tokens.divider)
                     SettingsNavRow(
                         icon = Icons.Default.FormatSize,
                         title = "Font Size",
-                        subtitle = fontScale.label,
+                        subtitle = themeCustomization.fontScale.label,
                         onClick = { showFontScaleDialog = true }
                     )
                     HorizontalDivider(color = tokens.divider)
@@ -1417,8 +1620,11 @@ fun SettingsTabContent(
                         icon = Icons.Default.Animation,
                         title = "Reduce Animations",
                         subtitle = "Minimize motion transitions across screens",
-                        checked = reduceAnimations,
-                        onCheckedChange = { chatPreferences.setReduceAnimations(it) }
+                        checked = themeCustomization.animationLevel == AnimationLevel.OFF || reduceAnimations,
+                        onCheckedChange = { reduced ->
+                            chatPreferences.setReduceAnimations(reduced)
+                            app.themeManager.setReduceAnimationsOverride(reduced)
+                        }
                     )
                 }
             }
@@ -1518,6 +1724,7 @@ fun SettingsTabContent(
                 }
 
                 Button(
+                    enabled = !isDeletingAccount,
                     onClick = { showDeleteAccountConfirm = true },
                     shape = ZeroTraceRadius.buttonShape,
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.error.copy(alpha = 0.14f)),
@@ -1525,9 +1732,19 @@ fun SettingsTabContent(
                         .fillMaxWidth()
                         .height(48.dp)
                 ) {
-                    Icon(Icons.Default.DeleteForever, contentDescription = null, tint = tokens.error, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Delete My ZeroTrace User ID", color = tokens.error, fontWeight = FontWeight.SemiBold)
+                    if (isDeletingAccount) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = tokens.error
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Deleting Account...", color = tokens.error, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Default.DeleteForever, contentDescription = null, tint = tokens.error, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Delete My ZeroTrace Account", color = tokens.error, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

@@ -1,5 +1,7 @@
 "use strict";
 
+const crypto = require("crypto");
+
 const VISIBILITY = Object.freeze({
   EVERYONE: "EVERYONE",
   CONTACTS: "CONTACTS",
@@ -220,6 +222,18 @@ function canViewProfilePhoto({
   return false;
 }
 
+function opaqueAvatarSeed(uid, existingSeed = "") {
+  const clean = typeof existingSeed === "string" ? existingSeed.trim() : "";
+  if (clean && clean !== uid) {
+    return clean;
+  }
+  const hex = crypto
+    .createHash("sha256")
+    .update(`zt_avatar_seed:${String(uid || "local")}`, "utf8")
+    .digest("hex");
+  return `zt_${hex.slice(0, 12)}`;
+}
+
 /**
  * Strips all sensitive PII (email, phoneNumber, phoneDigits, phoneLast10, connectId, statusMessage)
  * so search responses never expose phone numbers or email addresses.
@@ -235,9 +249,7 @@ function sanitizePublicSearchResult(candidateUid, candidateUser, matchedBy, visi
       ? candidateUser.usernameLower.trim()
       : normalizeUsername(displayName));
 
-  const avatarSeed = typeof candidateUser?.avatarSeed === "string" && candidateUser.avatarSeed.trim()
-    ? candidateUser.avatarSeed.trim()
-    : candidateUid;
+  const avatarSeed = opaqueAvatarSeed(candidateUid, candidateUser?.avatarSeed);
 
   const result = {
     uid: candidateUid,
@@ -298,6 +310,26 @@ async function consumeRateLimit({
   return { allowed, remaining, resetAt };
 }
 
+async function assertPeopleSearchEnabled(db) {
+  if (!db || typeof db.ref !== "function") return;
+  const [disabledSnap, searchEnabledSnap] = await Promise.all([
+    db.ref("system/config/maintenanceMode").once("value"),
+    db.ref("system/config/peopleSearchEnabled").once("value"),
+  ]);
+  if (disabledSnap.val() === true) {
+    const err = new Error("ZeroTrace is currently disabled by the administrator.");
+    err.statusCode = 503;
+    err.code = "APP_DISABLED";
+    throw err;
+  }
+  if (searchEnabledSnap.val() === false) {
+    const err = new Error("People search & contact discovery are currently disabled by the administrator.");
+    err.statusCode = 503;
+    err.code = "FEATURE_DISABLED";
+    throw err;
+  }
+}
+
 /**
  * Executes a full discovery search against an RTDB Database-like handle (Admin SDK or test fake).
  */
@@ -314,6 +346,7 @@ async function executeDiscoverableSearch({
     err.statusCode = 401;
     throw err;
   }
+  await assertPeopleSearchEnabled(db);
 
   const classified = classifySearchQuery(rawQuery, requestedChannel);
   if (!classified.valid) {
@@ -430,6 +463,7 @@ async function executeContactDiscovery({
     err.statusCode = 401;
     throw err;
   }
+  await assertPeopleSearchEnabled(db);
   if (!Array.isArray(identifiers)) {
     const err = new Error("identifiers array is required.");
     err.statusCode = 400;
@@ -551,6 +585,7 @@ async function verifyTargetDiscoverability({
     err.statusCode = 401;
     throw err;
   }
+  await assertPeopleSearchEnabled(db);
   const cleanTarget = String(targetUid || "").trim();
   if (!cleanTarget) {
     const err = new Error("targetUid is required.");
@@ -633,6 +668,7 @@ module.exports = {
   isMethodEnabled,
   isUserDiscoverable,
   canViewProfilePhoto,
+  opaqueAvatarSeed,
   sanitizePublicSearchResult,
   consumeRateLimit,
   executeDiscoverableSearch,

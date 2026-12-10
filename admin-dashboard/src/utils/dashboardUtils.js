@@ -110,3 +110,177 @@ export function validateSystemConfigInput(cfg) {
   }
   return null;
 }
+
+export const DEFAULT_MAINTENANCE_MESSAGE =
+  "ZeroTrace is undergoing scheduled maintenance. Please check back shortly.";
+export const DEFAULT_APP_DISABLED_MESSAGE =
+  "ZeroTrace is temporarily disabled by the administrator. Please check back later.";
+
+export const FEATURE_DEFINITIONS = [
+  {
+    key: "messagingEnabled",
+    title: "Chat Messaging",
+    description: "Send and relay encrypted messages in chats",
+    category: "Core Messaging"
+  },
+  {
+    key: "liveTypingEnabled",
+    title: "Live Send Typing",
+    description: "Stream real-time typing drafts before sending",
+    category: "Core Messaging"
+  },
+  {
+    key: "messageEditingEnabled",
+    title: "Message Editing",
+    description: "Edit previously sent messages in place",
+    category: "Core Messaging"
+  },
+  {
+    key: "reactionsEnabled",
+    title: "Emoji Reactions",
+    description: "React to messages with quick or full emojis",
+    category: "Core Messaging"
+  },
+  {
+    key: "messageForwardingEnabled",
+    title: "Forward & Share",
+    description: "Forward messages in-app or share externally",
+    category: "Core Messaging"
+  },
+  {
+    key: "mediaSharingEnabled",
+    title: "Media & File Attachments",
+    description: "Send photos, videos, documents, and audio files",
+    category: "Media, Voice & Calls"
+  },
+  {
+    key: "voiceMessagesEnabled",
+    title: "Voice Messages",
+    description: "Record and send voice notes in chat",
+    category: "Media, Voice & Calls"
+  },
+  {
+    key: "callsEnabled",
+    title: "Voice & Video Calling",
+    description: "Initiate and receive encrypted WebRTC calls",
+    category: "Media, Voice & Calls"
+  },
+  {
+    key: "videoCallsEnabled",
+    title: "Video Calling",
+    description: "Allow camera video during WebRTC calls",
+    category: "Media, Voice & Calls"
+  },
+  {
+    key: "statusStoriesEnabled",
+    title: "Status Stories",
+    description: "Publish and view 24-hour status updates",
+    category: "Media, Voice & Calls"
+  },
+  {
+    key: "vaultEnabled",
+    title: "Encrypted Vault",
+    description: "Access local encrypted Vault media and notes",
+    category: "AI & Privacy"
+  },
+  {
+    key: "smartRepliesEnabled",
+    title: "AI Smart Replies",
+    description: "Cloud AI reply suggestions powered by Gemini",
+    category: "AI & Privacy"
+  },
+  {
+    key: "disappearingMessagesEnabled",
+    title: "Disappearing Timers",
+    description: "Configure auto-destruct timers on chats",
+    category: "AI & Privacy"
+  },
+  {
+    key: "peopleSearchEnabled",
+    title: "People Search & Discovery",
+    description: "Search users globally and match phonebook contacts",
+    category: "Discovery, Invites & Business"
+  },
+  {
+    key: "invitesEnabled",
+    title: "Invites & Referrals",
+    description: "Create, scan, and redeem invite links & QR passes",
+    category: "Discovery, Invites & Business"
+  },
+  {
+    key: "businessFeaturesEnabled",
+    title: "Business Accounts",
+    description: "Business directory, workspaces & staff invites",
+    category: "Discovery, Invites & Business"
+  },
+  {
+    key: "subscriptionsMenuEnabled",
+    title: "Subscriptions & Upgrades",
+    description: "Show subscription plans, billing & upgrade menus",
+    category: "Discovery, Invites & Business"
+  }
+];
+
+export const FEATURE_FLAG_KEYS = FEATURE_DEFINITIONS.map((f) => f.key);
+
+export function extractFeatureFlags(systemConfig) {
+  const current = systemConfig || {};
+  const flags = {};
+  for (const key of FEATURE_FLAG_KEYS) {
+    flags[key] = current[key] === undefined ? true : Boolean(current[key]);
+  }
+  return flags;
+}
+
+export function buildFeatureTogglePayload(systemConfig, featureKey, enabled) {
+  const current = systemConfig || {};
+  const flags = extractFeatureFlags(current);
+  if (FEATURE_FLAG_KEYS.includes(featureKey)) {
+    flags[featureKey] = Boolean(enabled);
+  }
+  return {
+    maintenanceMode: Boolean(current.maintenanceMode),
+    maintenanceMessage: String(current.maintenanceMessage || DEFAULT_MAINTENANCE_MESSAGE),
+    announcementText: String(current.announcementText || ""),
+    announcementLevel: String(current.announcementLevel || "INFO"),
+    requireProForApp: Boolean(current.requireProForApp),
+    ...flags
+  };
+}
+
+export function buildEnableAllFeaturesPayload(systemConfig) {
+  const current = systemConfig || {};
+  const allEnabled = {};
+  for (const key of FEATURE_FLAG_KEYS) {
+    allEnabled[key] = true;
+  }
+  return {
+    maintenanceMode: Boolean(current.maintenanceMode),
+    maintenanceMessage: String(current.maintenanceMessage || DEFAULT_MAINTENANCE_MESSAGE),
+    announcementText: String(current.announcementText || ""),
+    announcementLevel: String(current.announcementLevel || "INFO"),
+    requireProForApp: Boolean(current.requireProForApp),
+    ...allEnabled
+  };
+}
+
+export function buildGlobalDisableConfigPayload(systemConfig, disable) {
+  const current = systemConfig || {};
+  const existingMsg = String(current.maintenanceMessage || "").trim();
+  let nextMessage = existingMsg;
+  if (disable) {
+    if (!existingMsg || existingMsg === DEFAULT_MAINTENANCE_MESSAGE) {
+      nextMessage = DEFAULT_APP_DISABLED_MESSAGE;
+    }
+  } else if (existingMsg === DEFAULT_APP_DISABLED_MESSAGE) {
+    nextMessage = DEFAULT_MAINTENANCE_MESSAGE;
+  }
+  return {
+    maintenanceMode: Boolean(disable),
+    maintenanceMessage: nextMessage || DEFAULT_MAINTENANCE_MESSAGE,
+    announcementText: String(current.announcementText || ""),
+    announcementLevel: String(current.announcementLevel || "INFO"),
+    requireProForApp: Boolean(current.requireProForApp),
+    ...extractFeatureFlags(current)
+  };
+}

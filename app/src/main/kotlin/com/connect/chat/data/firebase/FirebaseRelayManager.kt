@@ -6,6 +6,7 @@ import com.connect.chat.ConnectApp
 import com.connect.chat.data.local.LocalChatRepository
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.data.local.LocalMediaManager
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.AbuseReport
 import com.connect.chat.data.local.models.AnnouncementLevel
 import com.connect.chat.data.local.models.CallType
@@ -13,6 +14,11 @@ import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.DiscoverabilitySettings
 import com.connect.chat.data.local.models.DiscoverabilityVisibility
 import com.connect.chat.data.local.models.DiscoverySearchChannel
+import com.connect.chat.data.local.models.GroupCallBannerInfo
+import com.connect.chat.data.local.models.GroupCallSignalEvent
+import com.connect.chat.data.local.models.GroupCallStatus
+import com.connect.chat.data.local.models.GroupCallType
+import com.connect.chat.data.local.models.MAX_GROUP_CALL_PARTICIPANTS
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
@@ -24,6 +30,7 @@ import com.connect.chat.data.local.models.SubscriptionPlan
 import com.connect.chat.data.local.models.SubscriptionSource
 import com.connect.chat.data.local.models.SubscriptionStatus
 import com.connect.chat.data.local.models.SystemConfig
+import com.connect.chat.data.local.models.SystemFeature
 import com.connect.chat.data.local.models.UserMetadataStats
 import com.connect.chat.data.local.models.UserModerationState
 import com.connect.chat.data.local.models.UserSubscription
@@ -135,6 +142,8 @@ class FirebaseRelayManager(
     private var userStatsRef: DatabaseReference? = null
     private var discoveryIndexRef: DatabaseReference? = null
     private var discoveryStatusRef: DatabaseReference? = null
+    private var groupCallSignalsRef: DatabaseReference? = null
+    private var userGroupActiveCallsRef: DatabaseReference? = null
 
     @Volatile
     private var functionsBaseUrl: String = FirebaseTransitConfig().functionsBaseUrl
@@ -147,6 +156,12 @@ class FirebaseRelayManager(
 
     private val _incomingCall = MutableStateFlow<IncomingCallEvent?>(null)
     val incomingCall = _incomingCall.asStateFlow()
+
+    private val _incomingGroupCall = MutableStateFlow<GroupCallSignalEvent?>(null)
+    val incomingGroupCall = _incomingGroupCall.asStateFlow()
+
+    private val _activeGroupCallBanners = MutableStateFlow<Map<String, GroupCallBannerInfo>>(emptyMap())
+    val activeGroupCallBanners = _activeGroupCallBanners.asStateFlow()
 
     private val _incomingLiveDrafts = MutableStateFlow<Map<String, LiveTextDraft>>(emptyMap())
     val incomingLiveDrafts = _incomingLiveDrafts.asStateFlow()
@@ -180,6 +195,44 @@ class FirebaseRelayManager(
 
     private val _systemConfig = MutableStateFlow(SystemConfig())
     val systemConfig = _systemConfig.asStateFlow()
+
+    fun isBlockedBySystemDisable(): Boolean =
+        _systemConfig.value.maintenanceMode && !isCurrentUserSuperAdmin
+
+    fun isFeatureEnabled(feature: SystemFeature): Boolean =
+        isCurrentUserSuperAdmin || _systemConfig.value.isFeatureEnabled(feature)
+
+    private fun handleSystemConfigUpdated(config: SystemConfig) {
+        _systemConfig.value = config
+        if (isCurrentUserSuperAdmin) return
+        if (config.maintenanceMode) {
+            _incomingCall.value = null
+            _incomingGroupCall.value = null
+            _activeGroupCallBanners.value = emptyMap()
+            _incomingLiveDrafts.value = emptyMap()
+            if (ConnectApp.isInitialized) {
+                ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
+                ConnectApp.instance.notificationManager.dismissIncomingGroupCallAlert()
+            }
+            ConnectBackgroundService.stop(context)
+            return
+        }
+        if (!config.callsEnabled || (!config.videoCallsEnabled && _incomingCall.value?.callType == CallType.VIDEO)) {
+            _incomingCall.value = null
+            if (ConnectApp.isInitialized) {
+                ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
+            }
+        }
+        if (!config.callsEnabled || (!config.videoCallsEnabled && _incomingGroupCall.value?.callType == GroupCallType.VIDEO)) {
+            _incomingGroupCall.value = null
+            if (ConnectApp.isInitialized) {
+                ConnectApp.instance.notificationManager.dismissIncomingGroupCallAlert()
+            }
+        }
+        if (!config.liveTypingEnabled) {
+            _incomingLiveDrafts.value = emptyMap()
+        }
+    }
 
     private val _forcedDisconnectEvent = MutableStateFlow<Long?>(null)
     val forcedDisconnectEvent = _forcedDisconnectEvent.asStateFlow()
@@ -224,6 +277,10 @@ class FirebaseRelayManager(
     private var userModerationListener: ValueEventListener? = null
     private var userModerationRef: DatabaseReference? = null
     private var systemConfigListener: ValueEventListener? = null
+    private var groupCallSignalsListener: ValueEventListener? = null
+    private var groupCallSignalsUserRef: DatabaseReference? = null
+    private var groupActiveCallsListener: ValueEventListener? = null
+    private var groupActiveCallsUserRef: DatabaseReference? = null
 
     private var adminUsersListener: ValueEventListener? = null
     private var adminPresenceListener: ValueEventListener? = null
@@ -277,6 +334,8 @@ class FirebaseRelayManager(
             userStatsRef = db.getReference("userStats")
             discoveryIndexRef = db.getReference("discoveryIndex")
             discoveryStatusRef = db.getReference("discoveryStatus")
+            groupCallSignalsRef = db.getReference("groupCallSignals")
+            userGroupActiveCallsRef = db.getReference("userGroupActiveCalls")
 
             if (_connectionStatus.value != FirebaseConnectionStatus.CONNECTED) {
                 _connectionStatus.value = FirebaseConnectionStatus.CONNECTING
@@ -357,6 +416,7 @@ class FirebaseRelayManager(
             listenForTransitMessages()
             listenForLiveText()
             listenForIncomingCalls()
+            listenForGroupCallStreams()
             logUserActivity("SIGNED_IN", "Started ZeroTrace session")
         }
     }
@@ -376,53 +436,69 @@ class FirebaseRelayManager(
         currentUserPhone = ""
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
+        _incomingGroupCall.value = null
+        _activeGroupCallBanners.value = emptyMap()
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
         ConnectBackgroundService.stop(context)
     }
 
     suspend fun deleteCurrentUserFromFirebase(uid: String) {
-        ensureDatabaseInitialized()
-        detachListeners()
-        try {
-            usersRef?.child(uid)?.removeValue()?.await()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error deleting user directory node: ${e.message}")
+        if (!ensureDatabaseInitialized()) {
+            throw IllegalStateException("Unable to reach Firebase server to delete account data.")
         }
-        try {
-            presenceRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            transitRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            liveRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            blocksRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            contactsRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            savedContactsRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            avatarsRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
-        try {
-            val prevTokens = controlPrefs.getStringSet("discovery_tokens_$uid", emptySet()).orEmpty()
-            for (token in prevTokens) {
-                runCatching { discoveryIndexRef?.child(token)?.removeValue()?.await() }
+        detachListeners()
+        var criticalFailure: Throwable? = null
+        suspend fun deleteNode(ref: DatabaseReference?, critical: Boolean = true) {
+            if (ref == null) return
+            try {
+                ref.removeValue().await()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error deleting RTDB node ${ref.key}: ${e.message}")
+                if (critical && criticalFailure == null) {
+                    criticalFailure = e
+                }
             }
-            controlPrefs.edit().remove("discovery_tokens_$uid").apply()
-            discoveryStatusRef?.child(uid)?.removeValue()?.await()
-        } catch (_: Exception) {}
+        }
+
+        deleteNode(usersRef?.child(uid), critical = true)
+        deleteNode(presenceRef?.child(uid), critical = true)
+        deleteNode(transitRef?.child(uid), critical = false)
+        deleteNode(liveRef?.child(uid), critical = false)
+        deleteNode(blocksRef?.child(uid), critical = false)
+        deleteNode(contactsRef?.child(uid), critical = false)
+        deleteNode(savedContactsRef?.child(uid), critical = false)
+        deleteNode(avatarsRef?.child(uid), critical = false)
+        deleteNode(userStatsRef?.child(uid), critical = false)
+        deleteNode(database?.getReference("userInvites")?.child(uid), critical = false)
+        deleteNode(database?.getReference("userActiveRecipientInvites")?.child(uid), critical = false)
+
+        val prevTokens = controlPrefs.getStringSet("discovery_tokens_$uid", emptySet()).orEmpty()
+        for (token in prevTokens) {
+            runCatching { discoveryIndexRef?.child(token)?.removeValue()?.await() }
+        }
+        deleteNode(discoveryStatusRef?.child(uid), critical = true)
+
+        if (criticalFailure != null) {
+            throw IllegalStateException(
+                "Unable to remove remote directory data. Please check your connection and try again.",
+                criticalFailure
+            )
+        }
+
+        controlPrefs.edit()
+            .remove("discovery_tokens_$uid")
+            .remove("last_force_disconnect_$uid")
+            .apply()
+
         isCurrentUserSuperAdmin = false
         currentUserId = ""
         currentUserEmail = ""
         currentUserPhone = ""
+        currentUserHandle = ""
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
+        _incomingGroupCall.value = null
+        _activeGroupCallBanners.value = emptyMap()
         _currentUserSubscription.value = UserSubscription()
         _currentUserModeration.value = UserModerationState()
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
@@ -434,6 +510,8 @@ class FirebaseRelayManager(
             transitListener?.let { listener -> transitInboxRef?.removeEventListener(listener) }
             liveListener?.let { listener -> liveInboxRef?.removeEventListener(listener) }
             callsListener?.let { listener -> callsQueryRef?.removeEventListener(listener) }
+            groupCallSignalsListener?.let { listener -> groupCallSignalsUserRef?.removeEventListener(listener) }
+            groupActiveCallsListener?.let { listener -> groupActiveCallsUserRef?.removeEventListener(listener) }
             connectedListener?.let { listener -> database?.getReference(".info/connected")?.removeEventListener(listener) }
             userSubscriptionListener?.let { listener -> userSubscriptionRef?.removeEventListener(listener) }
             userModerationListener?.let { listener -> userModerationRef?.removeEventListener(listener) }
@@ -450,6 +528,10 @@ class FirebaseRelayManager(
         liveListener = null
         liveInboxRef = null
         callsListener = null
+        groupCallSignalsListener = null
+        groupCallSignalsUserRef = null
+        groupActiveCallsListener = null
+        groupActiveCallsUserRef = null
         connectedListener = null
         userSubscriptionListener = null
         userSubscriptionRef = null
@@ -851,7 +933,7 @@ class FirebaseRelayManager(
         if (sysRef != null) {
             val sysListener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    _systemConfig.value = parseSystemConfigSnapshot(snapshot)
+                    handleSystemConfigUpdated(parseSystemConfigSnapshot(snapshot))
                 }
 
                 override fun onCancelled(error: DatabaseError) {
@@ -876,7 +958,7 @@ class FirebaseRelayManager(
                     _currentUserModeration.value = parseUserModerationSnapshot(uid, it)
                 }
                 systemConfigRef?.get()?.await()?.let {
-                    _systemConfig.value = parseSystemConfigSnapshot(it)
+                    handleSystemConfigUpdated(parseSystemConfigSnapshot(it))
                 }
             }
         }
@@ -1096,22 +1178,31 @@ class FirebaseRelayManager(
         if (!ensureDatabaseInitialized()) return Result.failure(IllegalStateException("Firebase unavailable"))
         return runCatching {
             val now = System.currentTimeMillis()
-            val payload = mapOf(
+            val payload = linkedMapOf<String, Any>(
                 "maintenanceMode" to config.maintenanceMode,
                 "maintenanceMessage" to config.maintenanceMessage.trim().take(400),
                 "announcementText" to config.announcementText.trim().take(400),
                 "announcementLevel" to config.announcementLevel.name,
                 "requireProForApp" to config.requireProForApp,
-                "subscriptionsMenuEnabled" to config.subscriptionsMenuEnabled,
                 "updatedAt" to now,
                 "updatedBy" to currentUserId
             )
+            config.toFeatureFlagsMap().forEach { (key, enabled) ->
+                payload[key] = enabled
+            }
             systemConfigRef?.setValue(payload)?.await()
+            _systemConfig.value = config.copy(
+                maintenanceMessage = config.maintenanceMessage.trim().take(400),
+                announcementText = config.announcementText.trim().take(400),
+                updatedAt = now,
+                updatedBy = currentUserId
+            )
+            val disabledList = SystemFeature.entries.filter { !config.isFeatureToggleOn(it) }.map { it.key }
             logAdminAuditEvent(
                 targetUid = currentUserId,
                 targetName = currentUserName,
                 action = "ADMIN_SYSTEM",
-                detail = "maintenance=${config.maintenanceMode}, requirePro=${config.requireProForApp}, subsMenu=${config.subscriptionsMenuEnabled}"
+                detail = "maintenance=${config.maintenanceMode}, requirePro=${config.requireProForApp}, disabled=${if (disabledList.isEmpty()) "none" else disabledList.joinToString(",")}"
             )
         }
     }
@@ -1320,6 +1411,22 @@ class FirebaseRelayManager(
             announcementLevel = level,
             requireProForApp = snapshot.child("requireProForApp").getValue(Boolean::class.java) ?: false,
             subscriptionsMenuEnabled = snapshot.child("subscriptionsMenuEnabled").getValue(Boolean::class.java) ?: true,
+            messagingEnabled = snapshot.child("messagingEnabled").getValue(Boolean::class.java) ?: true,
+            mediaSharingEnabled = snapshot.child("mediaSharingEnabled").getValue(Boolean::class.java) ?: true,
+            voiceMessagesEnabled = snapshot.child("voiceMessagesEnabled").getValue(Boolean::class.java) ?: true,
+            callsEnabled = snapshot.child("callsEnabled").getValue(Boolean::class.java) ?: true,
+            videoCallsEnabled = snapshot.child("videoCallsEnabled").getValue(Boolean::class.java) ?: true,
+            statusStoriesEnabled = snapshot.child("statusStoriesEnabled").getValue(Boolean::class.java) ?: true,
+            vaultEnabled = snapshot.child("vaultEnabled").getValue(Boolean::class.java) ?: true,
+            smartRepliesEnabled = snapshot.child("smartRepliesEnabled").getValue(Boolean::class.java) ?: true,
+            liveTypingEnabled = snapshot.child("liveTypingEnabled").getValue(Boolean::class.java) ?: true,
+            messageEditingEnabled = snapshot.child("messageEditingEnabled").getValue(Boolean::class.java) ?: true,
+            reactionsEnabled = snapshot.child("reactionsEnabled").getValue(Boolean::class.java) ?: true,
+            messageForwardingEnabled = snapshot.child("messageForwardingEnabled").getValue(Boolean::class.java) ?: true,
+            disappearingMessagesEnabled = snapshot.child("disappearingMessagesEnabled").getValue(Boolean::class.java) ?: true,
+            invitesEnabled = snapshot.child("invitesEnabled").getValue(Boolean::class.java) ?: true,
+            peopleSearchEnabled = snapshot.child("peopleSearchEnabled").getValue(Boolean::class.java) ?: true,
+            businessFeaturesEnabled = snapshot.child("businessFeaturesEnabled").getValue(Boolean::class.java) ?: true,
             updatedAt = snapshot.child("updatedAt").getValue(Long::class.java) ?: 0L,
             updatedBy = snapshot.child("updatedBy").getValue(String::class.java).orEmpty()
         )
@@ -1544,10 +1651,16 @@ class FirebaseRelayManager(
 
     private fun contactToSavedPayload(contact: Contact): Map<String, Any> = mapOf(
         "id" to contact.id,
-        "name" to contact.name.trim().ifBlank { "ZeroTrace User" }.take(120),
-        "phoneOrHandle" to contact.phoneOrHandle.trim().take(160),
-        "avatarSeed" to contact.avatarSeed.trim().ifBlank { contact.id }.take(128),
+        "name" to PublicIdentityUtils.resolvePublicDisplayName(contact.name, internalUid = contact.id).take(120),
+        "phoneOrHandle" to PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = contact.phoneOrHandle,
+            email = contact.email,
+            phoneNumber = contact.phoneNumber,
+            internalUid = contact.id
+        ).take(160),
+        "avatarSeed" to PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed).take(128),
         "statusMessage" to contact.statusMessage.trim().take(200),
+        "isFavorite" to contact.isFavorite,
         "savedAt" to System.currentTimeMillis()
     )
 
@@ -1615,14 +1728,15 @@ class FirebaseRelayManager(
                     val peerId = child.child("id").getValue(String::class.java)?.trim().orEmpty()
                         .ifBlank { child.key.orEmpty() }
                     if (peerId.isBlank() || peerId == uid || isDemoContact(peerId) || peerId in remoteBlockedIds) continue
-                    val name = child.child("name").getValue(String::class.java)?.trim()
-                        ?.ifBlank { "ZeroTrace User" } ?: "ZeroTrace User"
-                    val handle = child.child("phoneOrHandle").getValue(String::class.java)?.trim()
-                        ?.ifBlank { "ZeroTrace ID • ${peerId.take(8)}" } ?: "ZeroTrace ID • ${peerId.take(8)}"
-                    val seed = child.child("avatarSeed").getValue(String::class.java)?.trim()
-                        ?.ifBlank { peerId } ?: peerId
+                    val rawName = child.child("name").getValue(String::class.java)?.trim()
+                    val name = PublicIdentityUtils.resolvePublicDisplayName(rawName, internalUid = peerId)
+                    val rawHandle = child.child("phoneOrHandle").getValue(String::class.java)?.trim()
+                    val handle = PublicIdentityUtils.resolvePublicHandle(rawHandle, internalUid = peerId)
+                    val rawSeed = child.child("avatarSeed").getValue(String::class.java)?.trim()
+                    val seed = PublicIdentityUtils.opaqueAvatarSeed(peerId, rawSeed)
                     val statusMsg = child.child("statusMessage").getValue(String::class.java)?.trim()
                         ?.ifBlank { "Saved ZeroTrace Contact" } ?: "Saved ZeroTrace Contact"
+                    val isFavorite = child.child("isFavorite").getValue(Boolean::class.java) == true
                     val savedAt = child.child("savedAt").getValue(Long::class.java) ?: System.currentTimeMillis()
                     remoteSavedMap[peerId] = Contact(
                         id = peerId,
@@ -1633,7 +1747,8 @@ class FirebaseRelayManager(
                         lastSeen = savedAt,
                         isOnline = false,
                         isSaved = true,
-                        isBlocked = false
+                        isBlocked = false,
+                        isFavorite = isFavorite
                     )
                 }
             }
@@ -1646,13 +1761,21 @@ class FirebaseRelayManager(
                     if (!approved || peerId.isBlank() || peerId == uid || isDemoContact(peerId) || peerId in remoteBlockedIds) continue
                     if (peerId !in remoteSavedMap && repository.getContact(peerId)?.isSaved != true) {
                         val statusSnap = runCatching { discoveryStatusRef?.child(peerId)?.get()?.await() }.getOrNull()
-                        val dName = statusSnap?.child("displayName")?.getValue(String::class.java)?.trim()
-                            ?.ifBlank { null } ?: "ZeroTrace User"
+                        val dName = PublicIdentityUtils.resolvePublicDisplayName(
+                            statusSnap?.child("displayName")?.getValue(String::class.java),
+                            internalUid = peerId
+                        )
                         val uName = statusSnap?.child("username")?.getValue(String::class.java)?.trim()
                             ?.removePrefix("@").orEmpty()
-                        val dSeed = statusSnap?.child("avatarSeed")?.getValue(String::class.java)?.trim()
-                            ?.ifBlank { null } ?: peerId
-                        val dHandle = if (uName.isNotBlank()) "@$uName" else "ZeroTrace ID • ${peerId.take(8)}"
+                        val dSeed = PublicIdentityUtils.opaqueAvatarSeed(
+                            peerId,
+                            statusSnap?.child("avatarSeed")?.getValue(String::class.java)
+                        )
+                        val dHandle = PublicIdentityUtils.resolvePublicHandle(
+                            phoneOrHandle = if (uName.isNotBlank()) "@$uName" else "",
+                            username = uName,
+                            internalUid = peerId
+                        )
                         remoteSavedMap[peerId] = Contact(
                             id = peerId,
                             name = dName,
@@ -1701,12 +1824,18 @@ class FirebaseRelayManager(
         avatarSeed: String
     ) {
         try {
-            val cleanName = name.trim().ifBlank { "ZeroTrace User" }
+            val cleanName = PublicIdentityUtils.resolvePublicDisplayName(name, internalUid = uid)
             val cleanEmail = email.trim().lowercase()
             val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
             val digits = cleanPhone.filter { it.isDigit() }
             val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
-            val connectId = cleanEmail.ifBlank { cleanPhone }.ifBlank { phoneOrHandle }.ifBlank { uid }
+            val connectId = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = cleanEmail.ifBlank { cleanPhone }.ifBlank { phoneOrHandle },
+                email = cleanEmail,
+                phoneNumber = cleanPhone,
+                internalUid = uid
+            )
+            val safeAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(uid, avatarSeed).take(128)
             val usernameRaw = cleanName.trim().removePrefix("@")
             val disc = currentDiscoverabilitySettings(uid)
 
@@ -1723,7 +1852,7 @@ class FirebaseRelayManager(
                 "phoneDigits" to digits,
                 "phoneLast10" to last10,
                 "statusMessage" to statusMessage.take(200),
-                "avatarSeed" to avatarSeed.take(128),
+                "avatarSeed" to safeAvatarSeed,
                 "discoverability" to discoverabilityToMap(disc)
             )
             usersRef?.child(uid)?.setValue(profileMap)
@@ -1734,7 +1863,7 @@ class FirebaseRelayManager(
                     phoneOrHandle = connectId,
                     email = cleanEmail,
                     phoneNumber = cleanPhone,
-                    avatarSeed = avatarSeed.take(128),
+                    avatarSeed = safeAvatarSeed,
                     settings = disc
                 )
             }
@@ -1777,7 +1906,7 @@ class FirebaseRelayManager(
         val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
         val digits = cleanPhone.filter { it.isDigit() }
         val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
-        val cleanAvatarSeed = avatarSeed.trim().ifBlank { uid }.take(128)
+        val cleanAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(uid, avatarSeed).take(128)
 
         runCatching {
             discoveryStatusRef?.child(uid)?.setValue(
@@ -1953,12 +2082,16 @@ class FirebaseRelayManager(
         val uid = snap.child("uid").getValue(String::class.java)?.trim().orEmpty()
         if (uid.isBlank() || uid == currentUserId || uid in blockedIds) return null
 
-        val displayName = snap.child("displayName").getValue(String::class.java)?.trim()
-            ?.ifBlank { "ZeroTrace User" } ?: "ZeroTrace User"
+        val displayName = PublicIdentityUtils.resolvePublicDisplayName(
+            snap.child("displayName").getValue(String::class.java),
+            internalUid = uid
+        )
         val username = snap.child("username").getValue(String::class.java)?.trim()
             ?.removePrefix("@").orEmpty()
-        val avatarSeed = snap.child("avatarSeed").getValue(String::class.java)?.trim()
-            ?.ifBlank { uid } ?: uid
+        val avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(
+            uid,
+            snap.child("avatarSeed").getValue(String::class.java)
+        )
 
         fetchVisibleAvatarForDiscovery(uid)
 
@@ -1969,7 +2102,11 @@ class FirebaseRelayManager(
             "CONTACT_DISCOVERY" -> "Matched via contacts"
             else -> "Discoverable user"
         }
-        val safeHandle = if (username.isNotBlank()) "@$username" else "ZeroTrace ID • ${uid.take(8)}"
+        val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+            phoneOrHandle = if (username.isNotBlank()) "@$username" else "",
+            username = username,
+            internalUid = uid
+        )
 
         return Contact(
             id = uid,
@@ -2118,9 +2255,12 @@ class FirebaseRelayManager(
             val obj = arr.optJSONObject(i) ?: continue
             val uid = obj.optString("uid").trim()
             if (uid.isBlank() || uid == currentUserId || uid in blockedIds) continue
-            val displayName = obj.optString("displayName").trim().ifBlank { "ZeroTrace User" }
+            val displayName = PublicIdentityUtils.resolvePublicDisplayName(
+                obj.optString("displayName"),
+                internalUid = uid
+            )
             val username = obj.optString("username").trim().removePrefix("@")
-            val avatarSeed = obj.optString("avatarSeed").trim().ifBlank { uid }
+            val avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(uid, obj.optString("avatarSeed"))
             val avatarBase64 = obj.optString("avatarPhotoBase64").trim()
             if (avatarBase64.isNotBlank()) {
                 val savedPath = LocalMediaManager.savePeerAvatarFromBase64(context, uid, avatarBase64)
@@ -2139,7 +2279,11 @@ class FirebaseRelayManager(
                 "CONTACT_DISCOVERY" -> "Matched via contacts"
                 else -> "Discoverable user"
             }
-            val safeHandle = if (username.isNotBlank()) "@$username" else "ZeroTrace ID • ${uid.take(8)}"
+            val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = if (username.isNotBlank()) "@$username" else "",
+                username = username,
+                internalUid = uid
+            )
 
             // Zero PII: email & phoneNumber are NEVER populated from public search responses.
             list.add(
@@ -2168,6 +2312,9 @@ class FirebaseRelayManager(
         rawQuery: String,
         channel: DiscoverySearchChannel = DiscoverySearchChannel.AUTO
     ): List<Contact> {
+        if (isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.PEOPLE_SEARCH)) {
+            return emptyList()
+        }
         val query = rawQuery.trim()
         if (query.isBlank()) return emptyList()
 
@@ -2191,7 +2338,9 @@ class FirebaseRelayManager(
      * hashed-index fallback when Cloud Functions endpoints return HTTP 404.
      */
     suspend fun discoverContactsFromAddressBook(identifiers: List<Pair<String, String>>): List<Contact> {
-        if (identifiers.isEmpty()) return emptyList()
+        if (identifiers.isEmpty() || isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.PEOPLE_SEARCH)) {
+            return emptyList()
+        }
         val blockedIds = repository.getBlockedContactIds()
         val combined = LinkedHashMap<String, Contact>()
 
@@ -2223,6 +2372,7 @@ class FirebaseRelayManager(
         targetUid: String,
         channel: DiscoverySearchChannel = DiscoverySearchChannel.USERNAME
     ): Boolean {
+        if (isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.PEOPLE_SEARCH)) return false
         if (targetUid.isBlank() || targetUid == currentUserId) return false
         if (targetUid in repository.getBlockedContactIds()) return false
         return try {
@@ -2312,12 +2462,22 @@ class FirebaseRelayManager(
                         try {
                             val id = snapshot.child("id").getValue(String::class.java) ?: UUID.randomUUID().toString()
                             val convId = snapshot.child("conversationId").getValue(String::class.java) ?: "conv_unknown"
+                            val isGroup = snapshot.child("isGroup").getValue(Boolean::class.java) ?: false
+                            val groupId = snapshot.child("groupId").getValue(String::class.java)?.trim().orEmpty()
+                            val groupName = snapshot.child("groupName").getValue(String::class.java)?.trim()
                             val senderId = snapshot.child("senderId").getValue(String::class.java) ?: "unknown"
                             val senderName = snapshot.child("senderName").getValue(String::class.java)
                             val senderHandle = snapshot.child("senderHandle").getValue(String::class.java)
+                            val senderType = snapshot.child("senderType").getValue(String::class.java) ?: "HUMAN"
+                            val botId = snapshot.child("botId").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                            val botOwnerAdminId = snapshot.child("botOwnerAdminId").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                            val senderDisplayName = snapshot.child("senderDisplayName").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                                ?: senderName?.takeIf { it.isNotBlank() }
+                            val isAnnouncement = snapshot.child("isAnnouncement").getValue(Boolean::class.java) ?: false
                             val content = snapshot.child("content").getValue(String::class.java) ?: ""
                             val typeStr = snapshot.child("type").getValue(String::class.java) ?: "TEXT"
                             val timestamp = snapshot.child("timestamp").getValue(Long::class.java) ?: System.currentTimeMillis()
+                            val resolvedTargetConvId = if (isGroup && groupId.isNotBlank()) "grp_$groupId" else convId
 
                             if (typeStr == "REVOKE") {
                                 if (content.isNotBlank()) {
@@ -2360,10 +2520,73 @@ class FirebaseRelayManager(
                                 return@launch
                             }
 
+                            if (typeStr == "EDIT_MESSAGE") {
+                                val targetMessageId = snapshot.child("targetMessageId").getValue(String::class.java)
+                                    ?.trim().orEmpty()
+                                val editedAt = snapshot.child("editedAt").getValue(Long::class.java) ?: timestamp
+                                val senderContact = if (isGroup) null else repository.getContact(senderId)
+                                if (targetMessageId.isNotBlank() && content.isNotBlank() && senderContact?.isBlocked != true) {
+                                    repository.applyRemoteMessageEdit(
+                                        messageId = targetMessageId,
+                                        senderId = senderId,
+                                        newContent = content,
+                                        editedAt = editedAt
+                                    )
+                                }
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
+                            if (typeStr == "REACTION_SET" || typeStr == "REACTION_REMOVE") {
+                                val targetMessageId = snapshot.child("targetMessageId").getValue(String::class.java)
+                                    ?.trim().orEmpty().ifBlank { content.trim() }
+                                val senderContact = if (isGroup) null else repository.getContact(senderId)
+                                if (targetMessageId.isNotBlank() && senderContact?.isBlocked != true) {
+                                    val emoji = if (typeStr == "REACTION_REMOVE") {
+                                        null
+                                    } else {
+                                        snapshot.child("reactionEmoji").getValue(String::class.java)
+                                            ?.trim()?.takeIf { it.isNotBlank() }
+                                            ?: content.trim().takeIf { it.isNotBlank() && it != targetMessageId }
+                                    }
+                                    val safeHandle = PublicIdentityUtils.resolvePublicHandle(senderHandle, internalUid = senderId)
+                                    val reactorName = PublicIdentityUtils.resolvePublicDisplayName(
+                                        senderDisplayName ?: senderName,
+                                        fallback = senderContact?.name?.takeIf { it.isNotBlank() }
+                                            ?: safeHandle.takeIf { it.isNotBlank() }
+                                            ?: PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME,
+                                        internalUid = senderId
+                                    )
+                                    repository.applyRemoteReaction(
+                                        messageId = targetMessageId,
+                                        fallbackConversationId = resolvedTargetConvId,
+                                        reactorId = senderId,
+                                        reactorName = reactorName,
+                                        emoji = emoji,
+                                        timestamp = timestamp
+                                    )
+                                }
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
                             if (id in revokedMessageIds) {
                                 snapshot.ref.removeValue()
                                 return@launch
                             }
+
+                            val replyToMessageId = snapshot.child("replyToMessageId").getValue(String::class.java)
+                                ?.trim()?.takeIf { it.isNotBlank() }
+                            val replySenderName = snapshot.child("replySenderName").getValue(String::class.java)
+                                ?.trim()?.takeIf { it.isNotBlank() }
+                            val replyPreview = snapshot.child("replyPreview").getValue(String::class.java)
+                                ?.trim()?.takeIf { it.isNotBlank() }
+                            val replyTypeStr = snapshot.child("replyType").getValue(String::class.java)
+                                ?.trim()?.takeIf { it.isNotBlank() }
+                            val replyType = replyTypeStr?.let { runCatching { MessageType.valueOf(it) }.getOrNull() }
+                            val isForwarded = snapshot.child("isForwarded").getValue(Boolean::class.java) ?: false
+                            val forwardedFromName = snapshot.child("forwardedFromName").getValue(String::class.java)
+                                ?.trim()?.takeIf { it.isNotBlank() }
 
                             val mediaDuration = snapshot.child("mediaDurationSeconds").getValue(Long::class.java)?.toInt()
                             val mediaFileName = snapshot.child("mediaFileName").getValue(String::class.java)
@@ -2396,12 +2619,17 @@ class FirebaseRelayManager(
                                 } else {
                                     "#10181D"
                                 }
+                                val safeSenderHandle = PublicIdentityUtils.resolvePublicHandle(senderHandle, internalUid = senderId)
                                 val statusItem = StatusItem(
                                     id = id,
                                     ownerId = senderId,
-                                    ownerName = senderName?.takeIf { it.isNotBlank() } ?: senderHandle ?: "ZeroTrace User",
-                                    ownerHandle = senderHandle.orEmpty(),
-                                    ownerAvatarSeed = senderId,
+                                    ownerName = PublicIdentityUtils.resolvePublicDisplayName(
+                                        senderName,
+                                        fallback = safeSenderHandle.ifBlank { PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME },
+                                        internalUid = senderId
+                                    ),
+                                    ownerHandle = safeSenderHandle,
+                                    ownerAvatarSeed = PublicIdentityUtils.opaqueAvatarSeed(senderId),
                                     mediaType = statusType,
                                     textContent = if (statusType == StatusMediaType.TEXT) content else "",
                                     caption = if (statusType != StatusMediaType.TEXT) content else "",
@@ -2422,7 +2650,7 @@ class FirebaseRelayManager(
 
                             val msg = Message(
                                 id = id,
-                                conversationId = convId,
+                                conversationId = resolvedTargetConvId,
                                 senderId = senderId,
                                 receiverId = currentUserId,
                                 content = content,
@@ -2433,10 +2661,41 @@ class FirebaseRelayManager(
                                 mediaFileName = storedMedia?.fileName ?: mediaFileName,
                                 mediaMimeType = storedMedia?.mimeType ?: mediaMimeType,
                                 mediaSizeBytes = storedMedia?.sizeBytes ?: mediaSizeBytes,
-                                isDeviceOnly = true
+                                isDeviceOnly = true,
+                                replyToMessageId = replyToMessageId,
+                                replySenderName = replySenderName,
+                                replyPreview = replyPreview,
+                                replyType = replyType,
+                                isForwarded = isForwarded,
+                                forwardedFromName = forwardedFromName,
+                                senderType = senderType,
+                                botId = botId,
+                                botOwnerAdminId = botOwnerAdminId,
+                                senderDisplayName = senderDisplayName,
+                                isAnnouncement = isAnnouncement,
+                                groupId = groupId.takeIf { isGroup && it.isNotBlank() }
                             )
 
-                            // 1. Check if blocked before storing or notifying
+                            if (isGroup && groupId.isNotBlank()) {
+                                repository.receiveIncomingGroupMessage(
+                                    message = msg,
+                                    groupId = groupId,
+                                    groupName = groupName
+                                )
+                                if (ConnectApp.isInitialized) {
+                                    ConnectApp.instance.onIncomingGroupMessageArrived(
+                                        groupId = groupId,
+                                        groupName = groupName,
+                                        message = msg,
+                                        senderName = senderDisplayName ?: senderName
+                                    )
+                                }
+                                snapshot.ref.removeValue()
+                                Log.d(TAG, "Pruned transient group message from Firebase: $id")
+                                return@launch
+                            }
+
+                            // 1. Check if blocked before storing or notifying (1:1 messages only)
                             val senderContact = repository.getContact(senderId)
                             if (senderContact?.isBlocked == true) {
                                 LocalMediaManager.deleteLocalVaultFile(context, storedMedia?.localPath)
@@ -2450,7 +2709,7 @@ class FirebaseRelayManager(
                             val resolvedConvId = repository.getConversationIdForContact(senderId) ?: convId
 
                             // Acknowledge delivery to the sender immediately
-                            if (senderId != currentUserId && senderId != "unknown") {
+                            if (senderId != currentUserId && senderId != "unknown" && senderType == "HUMAN") {
                                 sendDeliveryReceipt(resolvedConvId, senderId, id)
                             }
 
@@ -2530,7 +2789,7 @@ class FirebaseRelayManager(
     }
 
     fun publishLiveText(recipientId: String, conversationId: String, text: String) {
-        if (isDemoContact(recipientId)) {
+        if (isDemoContact(recipientId) || isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.LIVE_TYPING)) {
             return
         }
         val mod = _currentUserModeration.value
@@ -2579,6 +2838,25 @@ class FirebaseRelayManager(
     private fun errorMessage(e: Exception): String = e.message ?: "unknown"
 
     fun sendTransitMessage(message: Message, recipientId: String) {
+        if (isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.MESSAGING)) {
+            Log.w(TAG, "Blocked sendTransitMessage: messaging disabled by administrator")
+            return
+        }
+        if (message.isForwarded && !isFeatureEnabled(SystemFeature.MESSAGE_FORWARDING)) {
+            Log.w(TAG, "Blocked sendTransitMessage: forwarding disabled by administrator")
+            return
+        }
+        val isVoiceNote = message.type == MessageType.AUDIO && message.mediaDurationSeconds != null
+        if (isVoiceNote && !isFeatureEnabled(SystemFeature.VOICE_MESSAGES)) {
+            Log.w(TAG, "Blocked sendTransitMessage: voice messages disabled by administrator")
+            return
+        }
+        val isMediaAttachment = message.type in setOf(MessageType.IMAGE, MessageType.VIDEO, MessageType.FILE) ||
+            (message.type == MessageType.AUDIO && message.mediaDurationSeconds == null)
+        if (isMediaAttachment && !isFeatureEnabled(SystemFeature.MEDIA_SHARING)) {
+            Log.w(TAG, "Blocked sendTransitMessage: media sharing disabled by administrator")
+            return
+        }
         val mod = _currentUserModeration.value
         if (mod.isSuspended || !mod.canSendMessages) {
             Log.w(TAG, "Blocked sendTransitMessage due to moderation restriction")
@@ -2606,9 +2884,13 @@ class FirebaseRelayManager(
                 val ref = transitRef?.child(recipientId)?.child(message.id)
                 if (ref != null) {
                     val sender = repository.getCurrentUser()
-                    val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
-                        .ifBlank { currentUserHandle }
-                        .ifBlank { sender.phoneOrHandle }
+                    val effectiveUid = currentUserId.ifBlank { sender.id }
+                    val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                        phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                        email = currentUserEmail,
+                        phoneNumber = currentUserPhone,
+                        internalUid = effectiveUid
+                    )
                     val map = mutableMapOf<String, Any>(
                         "id" to message.id,
                         "conversationId" to message.conversationId,
@@ -2624,6 +2906,14 @@ class FirebaseRelayManager(
                     message.mediaFileName?.let { map["mediaFileName"] = it.take(255) }
                     message.mediaMimeType?.let { map["mediaMimeType"] = it.take(128) }
                     message.mediaSizeBytes?.let { map["mediaSizeBytes"] = it }
+                    message.replyToMessageId?.let { map["replyToMessageId"] = it.take(128) }
+                    message.replySenderName?.let { map["replySenderName"] = it.take(120) }
+                    message.replyPreview?.let { map["replyPreview"] = it.take(300) }
+                    message.replyType?.let { map["replyType"] = it.name }
+                    if (message.isForwarded) {
+                        map["isForwarded"] = true
+                        message.forwardedFromName?.let { map["forwardedFromName"] = it.take(120) }
+                    }
                     if (!message.mediaLocalPath.isNullOrBlank()) {
                         LocalMediaManager.encodeForTransit(message.mediaLocalPath, message.mediaMimeType)
                             ?.let { payload ->
@@ -2650,9 +2940,13 @@ class FirebaseRelayManager(
             val receiptId = "rcpt_deliv_$messageId"
             val ref = transitRef?.child(recipientId)?.child(receiptId) ?: return
             val sender = repository.getCurrentUser()
-            val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
-                .ifBlank { currentUserHandle }
-                .ifBlank { sender.phoneOrHandle }
+            val effectiveUid = currentUserId.ifBlank { sender.id }
+            val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                email = currentUserEmail,
+                phoneNumber = currentUserPhone,
+                internalUid = effectiveUid
+            )
             val map = mapOf(
                 "id" to receiptId,
                 "conversationId" to conversationId,
@@ -2683,9 +2977,13 @@ class FirebaseRelayManager(
 
                 ensureDatabaseInitialized()
                 val sender = repository.getCurrentUser()
-                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
-                    .ifBlank { currentUserHandle }
-                    .ifBlank { sender.phoneOrHandle }
+                val effectiveUid = currentUserId.ifBlank { sender.id }
+                val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                    phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                    email = currentUserEmail,
+                    phoneNumber = currentUserPhone,
+                    internalUid = effectiveUid
+                )
 
                 readIds.chunked(150).forEach { chunk ->
                     val receiptId = "rcpt_read_${UUID.randomUUID()}"
@@ -2719,9 +3017,13 @@ class FirebaseRelayManager(
                 val revokeId = "revoke_$targetMessageId"
                 val ref = transitRef?.child(recipientId)?.child(revokeId) ?: return@launch
                 val sender = repository.getCurrentUser()
-                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
-                    .ifBlank { currentUserHandle }
-                    .ifBlank { sender.phoneOrHandle }
+                val effectiveUid = currentUserId.ifBlank { sender.id }
+                val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                    phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                    email = currentUserEmail,
+                    phoneNumber = currentUserPhone,
+                    internalUid = effectiveUid
+                )
                 val map = mapOf(
                     "id" to revokeId,
                     "conversationId" to conversationId,
@@ -2740,11 +3042,121 @@ class FirebaseRelayManager(
         }
     }
 
+    suspend fun sendMessageEdit(
+        messageId: String,
+        conversationId: String,
+        recipientId: String,
+        newContent: String,
+        editedAt: Long
+    ): Result<Unit> {
+        if (isBlockedBySystemDisable()) {
+            return Result.failure(IllegalStateException("App is currently disabled by administrator."))
+        }
+        if (!isFeatureEnabled(SystemFeature.MESSAGE_EDITING)) {
+            return Result.failure(IllegalStateException("Message editing is disabled by administrator."))
+        }
+        val mod = _currentUserModeration.value
+        if (mod.isSuspended || !mod.canSendMessages) {
+            return Result.failure(IllegalStateException("Messaging is restricted for this account."))
+        }
+        if (isDemoContact(recipientId)) {
+            return Result.success(Unit)
+        }
+        return runCatching {
+            ensureDatabaseInitialized()
+            val safeMsgKey = messageId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+            val editTransitId = "edit_${safeMsgKey}_$editedAt"
+            val ref = transitRef?.child(recipientId)?.child(editTransitId)
+                ?: throw IllegalStateException("Firebase transit unavailable.")
+            val sender = repository.getCurrentUser()
+            val effectiveUid = currentUserId.ifBlank { sender.id }
+            val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                email = currentUserEmail,
+                phoneNumber = currentUserPhone,
+                internalUid = effectiveUid
+            )
+            val map = mapOf(
+                "id" to editTransitId,
+                "conversationId" to conversationId,
+                "senderId" to (currentUserId.ifBlank { sender.id }),
+                "senderName" to sender.name,
+                "senderHandle" to senderHandle,
+                "receiverId" to recipientId,
+                "content" to newContent.take(10000),
+                "type" to "EDIT_MESSAGE",
+                "timestamp" to editedAt,
+                "targetMessageId" to messageId.take(128),
+                "editedAt" to editedAt
+            )
+            ref.setValue(map).await()
+        }
+    }
+
+    suspend fun sendReactionUpdate(
+        messageId: String,
+        conversationId: String,
+        recipientId: String,
+        emoji: String?,
+        timestamp: Long
+    ): Result<Unit> {
+        if (isBlockedBySystemDisable()) {
+            return Result.failure(IllegalStateException("App is currently disabled by administrator."))
+        }
+        if (!isFeatureEnabled(SystemFeature.REACTIONS)) {
+            return Result.failure(IllegalStateException("Emoji reactions are disabled by administrator."))
+        }
+        val mod = _currentUserModeration.value
+        if (mod.isSuspended || !mod.canSendMessages) {
+            return Result.failure(IllegalStateException("Messaging is restricted for this account."))
+        }
+        if (isDemoContact(recipientId)) {
+            return Result.success(Unit)
+        }
+        return runCatching {
+            ensureDatabaseInitialized()
+            val sender = repository.getCurrentUser()
+            val uid = currentUserId.ifBlank { sender.id }
+            val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                email = currentUserEmail,
+                phoneNumber = currentUserPhone,
+                internalUid = uid
+            )
+            val safeMsgKey = messageId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+            val safeUid = uid.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
+            val transitId = "react_${safeMsgKey}_${safeUid}_$timestamp"
+            val ref = transitRef?.child(recipientId)?.child(transitId)
+                ?: throw IllegalStateException("Firebase transit unavailable.")
+            val isRemoval = emoji.isNullOrBlank()
+            val map = mutableMapOf<String, Any>(
+                "id" to transitId,
+                "conversationId" to conversationId,
+                "senderId" to uid,
+                "senderName" to sender.name,
+                "senderHandle" to senderHandle,
+                "receiverId" to recipientId,
+                "content" to if (isRemoval) messageId else emoji.take(32),
+                "type" to if (isRemoval) "REACTION_REMOVE" else "REACTION_SET",
+                "timestamp" to timestamp,
+                "targetMessageId" to messageId.take(128)
+            )
+            if (!isRemoval) {
+                map["reactionEmoji"] = emoji.take(32)
+            }
+            ref.setValue(map).await()
+        }
+    }
+
     /**
      * Publishes a 24h status update exclusively to saved contacts via ephemeral Firebase transit.
      * Unsaved users never receive the status payload.
      */
     fun publishStatusToSavedContacts(status: StatusItem) {
+        if (isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.STATUS_STORIES)) {
+            Log.w(TAG, "Blocked publishStatusToSavedContacts: status stories disabled by administrator")
+            return
+        }
         val mod = _currentUserModeration.value
         if (mod.isSuspended || !mod.canPostStatus) {
             Log.w(TAG, "Blocked publishStatusToSavedContacts due to moderation restriction")
@@ -2755,9 +3167,12 @@ class FirebaseRelayManager(
                 ensureDatabaseInitialized()
                 val sender = repository.getCurrentUser()
                 val senderId = currentUserId.ifBlank { sender.id }
-                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
-                    .ifBlank { currentUserHandle }
-                    .ifBlank { sender.phoneOrHandle }
+                val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                    phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                    email = currentUserEmail,
+                    phoneNumber = currentUserPhone,
+                    internalUid = senderId
+                )
 
                 val savedRecipients = repository.getSavedContacts()
                     .filter { it.id != senderId && it.id !in setOf("c_sarah", "c_connect_team", "c_alex") }
@@ -2819,9 +3234,12 @@ class FirebaseRelayManager(
                 ensureDatabaseInitialized()
                 val sender = repository.getCurrentUser()
                 val senderId = currentUserId.ifBlank { sender.id }
-                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
-                    .ifBlank { currentUserHandle }
-                    .ifBlank { sender.phoneOrHandle }
+                val senderHandle = PublicIdentityUtils.resolvePublicHandle(
+                    phoneOrHandle = currentUserHandle.ifBlank { sender.phoneOrHandle },
+                    email = currentUserEmail,
+                    phoneNumber = currentUserPhone,
+                    internalUid = senderId
+                )
 
                 val savedRecipients = repository.getSavedContacts()
                     .filter { it.id != senderId && it.id !in setOf("c_sarah", "c_connect_team", "c_alex") }
@@ -2882,6 +3300,7 @@ class FirebaseRelayManager(
             callsQueryRef = query
             val listener = object : ChildEventListener {
                 override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
+                    if (isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.CALLS)) return
                     val status = snapshot.child("status").getValue(String::class.java)
                     val ts = snapshot.child("timestamp").getValue(Long::class.java) ?: 0L
                     val isFresh = ts == 0L || (System.currentTimeMillis() - ts) < 120_000L
@@ -2891,6 +3310,7 @@ class FirebaseRelayManager(
                         val callerName = snapshot.child("callerName").getValue(String::class.java) ?: "Caller"
                         val callerHandle = snapshot.child("callerHandle").getValue(String::class.java) ?: ""
                         val callTypeStr = snapshot.child("callType").getValue(String::class.java) ?: "AUDIO"
+                        if (callTypeStr == "VIDEO" && !isFeatureEnabled(SystemFeature.VIDEO_CALLS)) return
 
                         scope.launch {
                             val callerContact = repository.getContact(callerId)
@@ -2943,6 +3363,127 @@ class FirebaseRelayManager(
         } catch (e: Exception) {
             Log.w(TAG, "Calls listener setup failed: ${e.message}")
         }
+    }
+
+    private fun listenForGroupCallStreams() {
+        val uid = currentUserId
+        if (uid.isEmpty()) return
+        runCatching {
+            val sigRef = groupCallSignalsRef?.child(uid)
+            if (sigRef != null) {
+                groupCallSignalsUserRef = sigRef
+                val sigListener = object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        if (isBlockedBySystemDisable() || !isFeatureEnabled(SystemFeature.CALLS)) {
+                            _incomingGroupCall.value = null
+                            if (ConnectApp.isInitialized) {
+                                ConnectApp.instance.notificationManager.dismissIncomingGroupCallAlert()
+                            }
+                            return
+                        }
+                        val now = System.currentTimeMillis()
+                        var latestSignal: GroupCallSignalEvent? = null
+                        for (child in snapshot.children) {
+                            val callId = child.child("callId").getValue(String::class.java) ?: child.key ?: continue
+                            val groupId = child.child("groupId").getValue(String::class.java).orEmpty()
+                            if (groupId.isBlank()) continue
+                            val callTypeRaw = child.child("callType").getValue(String::class.java) ?: "AUDIO"
+                            val callType = if (callTypeRaw == "VIDEO") GroupCallType.VIDEO else GroupCallType.AUDIO
+                            if (callType == GroupCallType.VIDEO && !isFeatureEnabled(SystemFeature.VIDEO_CALLS)) continue
+                            val statusRaw = child.child("status").getValue(String::class.java) ?: "RINGING"
+                            val status = runCatching { GroupCallStatus.valueOf(statusRaw) }
+                                .getOrDefault(GroupCallStatus.RINGING)
+                            if (status.isTerminal()) continue
+                            val expiresAt = child.child("expiresAt").getValue(Long::class.java) ?: 0L
+                            val createdAt = child.child("createdAt").getValue(Long::class.java) ?: now
+                            if (expiresAt > 0L && now > expiresAt) continue
+                            if (latestSignal == null || createdAt >= latestSignal.createdAt) {
+                                latestSignal = GroupCallSignalEvent(
+                                    callId = callId,
+                                    groupId = groupId,
+                                    groupName = child.child("groupName").getValue(String::class.java)
+                                        .orEmpty().ifBlank { "ZeroTrace Group" },
+                                    callType = callType,
+                                    inviterUid = child.child("inviterUid").getValue(String::class.java).orEmpty(),
+                                    inviterName = child.child("inviterName").getValue(String::class.java)
+                                        .orEmpty().ifBlank { "Group Member" },
+                                    status = status,
+                                    createdAt = createdAt,
+                                    expiresAt = expiresAt
+                                )
+                            }
+                        }
+                        val prevId = _incomingGroupCall.value?.callId
+                        _incomingGroupCall.value = latestSignal
+                        if (ConnectApp.isInitialized) {
+                            if (latestSignal != null) {
+                                val alreadyInThisCall =
+                                    ConnectApp.instance.groupCallManager.uiState.value.callInfo?.callId == latestSignal.callId
+                                if (!alreadyInThisCall && prevId != latestSignal.callId) {
+                                    ConnectApp.instance.notificationManager.showIncomingGroupCallAlert(latestSignal)
+                                }
+                            } else if (prevId != null) {
+                                ConnectApp.instance.notificationManager.dismissIncomingGroupCallAlert()
+                            }
+                        }
+                    }
+
+                    override fun onCancelled(error: DatabaseError) {
+                        Log.w(TAG, "Group call signal listener cancelled: ${error.message}")
+                    }
+                }
+                groupCallSignalsListener = sigListener
+                sigRef.addValueEventListener(sigListener)
+            }
+
+            val activeRef = userGroupActiveCallsRef?.child(uid)
+            if (activeRef != null) {
+                groupActiveCallsUserRef = activeRef
+                val activeListener = object : ValueEventListener {
+                    override fun onDataChange(snapshot: DataSnapshot) {
+                        val now = System.currentTimeMillis()
+                        val banners = LinkedHashMap<String, GroupCallBannerInfo>()
+                        for (child in snapshot.children) {
+                            val groupId = child.child("groupId").getValue(String::class.java) ?: child.key ?: continue
+                            val callId = child.child("callId").getValue(String::class.java).orEmpty()
+                            if (callId.isBlank()) continue
+                            val statusRaw = child.child("status").getValue(String::class.java) ?: "ACTIVE"
+                            val status = runCatching { GroupCallStatus.valueOf(statusRaw) }
+                                .getOrDefault(GroupCallStatus.ACTIVE)
+                            val expiresAt = child.child("expiresAt").getValue(Long::class.java) ?: 0L
+                            if (status.isTerminal() || (expiresAt > 0L && now > expiresAt)) continue
+                            val callTypeRaw = child.child("callType").getValue(String::class.java) ?: "AUDIO"
+                            banners[groupId] = GroupCallBannerInfo(
+                                callId = callId,
+                                groupId = groupId,
+                                groupName = child.child("groupName").getValue(String::class.java).orEmpty(),
+                                callType = if (callTypeRaw == "VIDEO") GroupCallType.VIDEO else GroupCallType.AUDIO,
+                                status = status,
+                                hostUid = child.child("hostUid").getValue(String::class.java).orEmpty(),
+                                hostName = child.child("hostName").getValue(String::class.java).orEmpty(),
+                                activeParticipantCount = child.child("activeParticipantCount").getValue(Int::class.java) ?: 0,
+                                maxParticipants = child.child("maxParticipants").getValue(Int::class.java) ?: MAX_GROUP_CALL_PARTICIPANTS,
+                                activeScreenShareUid = child.child("activeScreenShareUid").getValue(String::class.java).orEmpty(),
+                                startedAt = child.child("startedAt").getValue(Long::class.java) ?: 0L,
+                                expiresAt = expiresAt,
+                                updatedAt = child.child("updatedAt").getValue(Long::class.java) ?: 0L
+                            )
+                        }
+                        _activeGroupCallBanners.value = banners
+                    }
+
+                    override fun onCancelled(error: DatabaseError) {
+                        Log.w(TAG, "Active group call banners listener cancelled: ${error.message}")
+                    }
+                }
+                groupActiveCallsListener = activeListener
+                activeRef.addValueEventListener(activeListener)
+            }
+        }
+    }
+
+    fun dismissIncomingGroupCallSignal() {
+        _incomingGroupCall.value = null
     }
 
     fun dismissIncomingCall() {

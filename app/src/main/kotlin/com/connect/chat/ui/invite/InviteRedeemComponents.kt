@@ -25,17 +25,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +54,7 @@ import com.connect.chat.data.local.models.InviteAcceptResult
 import com.connect.chat.data.local.models.InvitePreviewResult
 import com.connect.chat.data.local.models.InviteStatus
 import com.connect.chat.ui.common.AvatarView
+import com.connect.chat.ui.components.ZeroTraceModalBottomSheet
 import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.GlassCard
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
@@ -66,7 +64,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InviteRedeemPreviewSheet(
     rawInput: String,
@@ -78,7 +75,6 @@ fun InviteRedeemPreviewSheet(
     val tokens = LocalZeroTraceTokens.current
     val inviteManager = ConnectApp.instance.inviteManager
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var previewResult by remember(rawInput) { mutableStateOf<InvitePreviewResult?>(null) }
     var isAccepting by remember { mutableStateOf(false) }
@@ -92,11 +88,10 @@ fun InviteRedeemPreviewSheet(
         previewResult = inviteManager.previewInvitation(rawInput)
     }
 
-    ModalBottomSheet(
+    ZeroTraceModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
-    ) {
+    ) { dismissSheet ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -125,7 +120,7 @@ fun InviteRedeemPreviewSheet(
                         color = tokens.primaryText
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = dismissSheet) {
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText)
                 }
             }

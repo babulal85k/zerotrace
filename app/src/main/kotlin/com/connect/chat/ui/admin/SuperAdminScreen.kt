@@ -51,14 +51,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,6 +84,7 @@ import com.connect.chat.data.local.models.SubscriptionPlan
 import com.connect.chat.data.local.models.SubscriptionStatus
 import com.connect.chat.data.local.models.UserMetadataStats
 import com.connect.chat.data.local.models.UserModerationState
+import com.connect.chat.ui.components.ZeroTraceModalBottomSheet
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -437,6 +436,35 @@ fun SuperAdminScreen(
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            SuperAdminKillSwitchBar(
+                isAppDisabled = effectiveSystemConfig.maintenanceMode,
+                isBusy = isMutatingBackend,
+                disabledMessage = effectiveSystemConfig.maintenanceMessage,
+                updatedAt = effectiveSystemConfig.updatedAt,
+                onToggleAppDisabled = { disableApp ->
+                    val updatedConfig = effectiveSystemConfig.withGlobalAppDisabled(disable = disableApp)
+                    scope.launch {
+                        isMutatingBackend = true
+                        val rtdbRes = app.firebaseRelay.adminUpdateSystemConfig(updatedConfig)
+                        val fnRes = backendClient.updateSystemConfig(updatedConfig)
+                        isMutatingBackend = false
+                        val ok = rtdbRes.isSuccess || fnRes.isSuccess
+                        Toast.makeText(
+                            context,
+                            when {
+                                ok && disableApp -> "App disabled for all users"
+                                ok -> "App re-enabled for all users"
+                                else -> "Failed: ${rtdbRes.exceptionOrNull()?.message ?: fnRes.exceptionOrNull()?.message}"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (ok) refreshBackend()
+                    }
+                }
+            )
+
             Spacer(modifier = Modifier.height(10.dp))
 
             // Unified 6-KPI Strip (2 compact rows of 3)
@@ -496,7 +524,7 @@ fun SuperAdminScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Horizontally Scrollable 9-Tab Switcher
+            // Horizontally Scrollable 11-Tab Switcher
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -504,6 +532,13 @@ fun SuperAdminScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 AdminTabPill("Users", selectedTab == 0, AdminGold, { selectedTab = 0 })
+                AdminTabPill("Bots & Admins", selectedTab == 10, AdminCyan, { selectedTab = 10 })
+                AdminTabPill(
+                    label = "Features (${effectiveSystemConfig.enabledFeatureCount()}/${effectiveSystemConfig.totalFeatureCount()})",
+                    selected = selectedTab == 9,
+                    accent = AdminCyan,
+                    onClick = { selectedTab = 9 }
+                )
                 AdminTabPill("Monetization", selectedTab == 1, AdminAmber, { selectedTab = 1 })
                 AdminTabPill("Subscriptions", selectedTab == 2, AdminEmerald, { selectedTab = 2 })
                 AdminTabPill("Business", selectedTab == 3, AdminEmerald, { selectedTab = 3 })
@@ -1046,13 +1081,59 @@ fun SuperAdminScreen(
                         }
                     )
                 }
+
+                9 -> {
+                    FeatureControlsTab(
+                        config = effectiveSystemConfig,
+                        isBusy = isMutatingBackend,
+                        onToggleFeature = { feature, enabled ->
+                            val updatedConfig = effectiveSystemConfig.withFeatureEnabled(feature, enabled)
+                            scope.launch {
+                                isMutatingBackend = true
+                                val rtdbRes = app.firebaseRelay.adminUpdateSystemConfig(updatedConfig)
+                                val fnRes = backendClient.updateSystemConfig(updatedConfig)
+                                isMutatingBackend = false
+                                val ok = rtdbRes.isSuccess || fnRes.isSuccess
+                                Toast.makeText(
+                                    context,
+                                    if (ok) {
+                                        "${feature.title} ${if (enabled) "enabled" else "disabled"}"
+                                    } else {
+                                        "Failed: ${rtdbRes.exceptionOrNull()?.message ?: fnRes.exceptionOrNull()?.message}"
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (ok) refreshBackend()
+                            }
+                        },
+                        onEnableAllFeatures = {
+                            val updatedConfig = effectiveSystemConfig.withAllFeaturesEnabled()
+                            scope.launch {
+                                isMutatingBackend = true
+                                val rtdbRes = app.firebaseRelay.adminUpdateSystemConfig(updatedConfig)
+                                val fnRes = backendClient.updateSystemConfig(updatedConfig)
+                                isMutatingBackend = false
+                                val ok = rtdbRes.isSuccess || fnRes.isSuccess
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "All features enabled" else "Failed: ${rtdbRes.exceptionOrNull()?.message ?: fnRes.exceptionOrNull()?.message}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                if (ok) refreshBackend()
+                            }
+                        }
+                    )
+                }
+
+                10 -> {
+                    SuperAdminBotsTab(knownUsers = mergedUsers)
+                }
             }
         }
     }
 
     // User Inspection, Verified Entitlements & Moderation Bottom Sheet
     inspectedUser?.let { selectedUser ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val liveUser = mergedUsers.firstOrNull { it.uid == selectedUser.uid } ?: selectedUser
         val currentMod = moderationStates[liveUser.uid]
         val stats = userStats[liveUser.uid] ?: UserMetadataStats(
@@ -1075,12 +1156,11 @@ fun SuperAdminScreen(
         var modReason by remember(liveUser.uid, liveUser.moderationReason) { mutableStateOf(currentMod?.reason ?: liveUser.moderationReason) }
         var isSaving by remember { mutableStateOf(false) }
 
-        ModalBottomSheet(
+        ZeroTraceModalBottomSheet(
             onDismissRequest = { inspectedUser = null },
-            sheetState = sheetState,
             containerColor = AdminCardBg,
             contentColor = AdminTextPrimary
-        ) {
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1496,16 +1576,14 @@ fun SuperAdminScreen(
 
     // Abuse Report Review Sheet
     inspectedReport?.let { report ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var adminNotes by remember(report.id, report.adminNotes) { mutableStateOf(report.adminNotes) }
         var isUpdating by remember { mutableStateOf(false) }
 
-        ModalBottomSheet(
+        ZeroTraceModalBottomSheet(
             onDismissRequest = { inspectedReport = null },
-            sheetState = sheetState,
             containerColor = AdminCardBg,
             contentColor = AdminTextPrimary
-        ) {
+        ) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

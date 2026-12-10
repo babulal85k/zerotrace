@@ -46,16 +46,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.webrtc.CallState
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.PermissionUtils
-import com.connect.chat.ui.theme.ConnectDarkBackground
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import java.util.Locale
 
@@ -69,6 +73,7 @@ fun AudioCallScreen(
     isInPipMode: Boolean = false
 ) {
     val context = LocalContext.current
+    val themeConfig = LocalThemeConfig.current
     val tokens = LocalZeroTraceTokens.current
     val app = ConnectApp.instance
     val callManager = app.callManager
@@ -121,25 +126,35 @@ fun AudioCallScreen(
         return
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "audioPulse")
-    val waveScale1 by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wave1"
-    )
-    val waveScale2 by infiniteTransition.animateFloat(
-        initialValue = 1.1f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wave2"
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val shouldAnimatePulse = lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+        !themeConfig.animations.isReducedOrOff &&
+        themeConfig.animations.onlinePulseAnimated
+
+    val (waveScale1State, waveScale2State) = if (shouldAnimatePulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "audioPulse")
+        val s1 = infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "wave1"
+        )
+        val s2 = infiniteTransition.animateFloat(
+            initialValue = 1.1f,
+            targetValue = 1.6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "wave2"
+        )
+        s1 to s2
+    } else {
+        null to null
+    }
 
     Box(
         modifier = Modifier
@@ -147,8 +162,8 @@ fun AudioCallScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0B2038),
-                        ConnectDarkBackground
+                        themeConfig.colors.surface,
+                        themeConfig.colors.background
                     )
                 )
             )
@@ -231,14 +246,24 @@ fun AudioCallScreen(
                     // Outer wave
                     Box(
                         modifier = Modifier
-                            .size((130 * waveScale2).dp)
+                            .size(130.dp)
+                            .graphicsLayer {
+                                val s = waveScale2State?.value ?: 1.24f
+                                scaleX = s
+                                scaleY = s
+                            }
                             .clip(CircleShape)
                             .background(tokens.primaryAccent.copy(alpha = 0.12f))
                     )
                     // Inner wave
                     Box(
                         modifier = Modifier
-                            .size((130 * waveScale1).dp)
+                            .size(130.dp)
+                            .graphicsLayer {
+                                val s = waveScale1State?.value ?: 1.08f
+                                scaleX = s
+                                scaleY = s
+                            }
                             .clip(CircleShape)
                             .background(tokens.secondaryAccent.copy(alpha = 0.22f))
                     )
@@ -338,7 +363,7 @@ fun AudioCallScreen(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(if (isMuted) Color.White else Color(0xFF183B5B))
+                        .background(if (isMuted) Color.White else themeConfig.colors.elevatedSurface)
                 ) {
                     Icon(
                         imageVector = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,

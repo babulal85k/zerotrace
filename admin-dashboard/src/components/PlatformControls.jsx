@@ -8,10 +8,13 @@ import {
   Power,
   ShieldCheck,
   Sliders,
+  ToggleLeft,
   UserCheck
 } from "lucide-react";
 import {
   buildCsv,
+  extractFeatureFlags,
+  FEATURE_DEFINITIONS,
   filterPlatformUsers,
   filterRowsByQuery,
   formatTimestamp,
@@ -566,6 +569,185 @@ export function InvitesGrowthSection({ invites, summary, canManage, onRevokeInvi
   );
 }
 
+export function FeatureControlsSection({
+  systemConfig,
+  canManage,
+  onToggleFeature,
+  onEnableAllFeatures
+}) {
+  const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [query, setQuery] = useState("");
+  const [busyKey, setBusyKey] = useState("");
+
+  const flags = extractFeatureFlags(systemConfig);
+  const totalCount = FEATURE_DEFINITIONS.length;
+  const enabledCount = FEATURE_DEFINITIONS.filter((f) => flags[f.key]).length;
+  const disabledCount = totalCount - enabledCount;
+  const categories = [...new Set(FEATURE_DEFINITIONS.map((f) => f.category))];
+  const needle = String(query || "").trim().toLowerCase();
+
+  const visibleFeatures = FEATURE_DEFINITIONS.filter((f) => {
+    const matchesCategory = categoryFilter === "ALL" || f.category === categoryFilter;
+    const matchesQuery =
+      !needle ||
+      f.title.toLowerCase().includes(needle) ||
+      f.description.toLowerCase().includes(needle) ||
+      f.key.toLowerCase().includes(needle);
+    return matchesCategory && matchesQuery;
+  });
+
+  const groupedCategories = categories
+    .map((cat) => ({
+      category: cat,
+      items: visibleFeatures.filter((f) => f.category === cat)
+    }))
+    .filter((g) => g.items.length > 0);
+
+  return (
+    <div style={{ display: "grid", gap: "16px" }}>
+      <div className="card" style={{ display: "grid", gap: "12px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+          <div>
+            <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: "8px" }}>
+              <ToggleLeft size={18} color="#25c1ff" /> Real-Time Feature Controls
+            </h3>
+            <small style={{ color: "var(--text-secondary)" }}>
+              Enable or disable any ZeroTrace feature anytime across RTDB rules, Cloud Functions, and client apps.
+            </small>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <span className={`pill ${disabledCount === 0 ? "pill-green" : "pill-amber"}`}>
+              {enabledCount} / {totalCount} ON
+            </span>
+            {canManage && disabledCount > 0 && (
+              <button
+                type="button"
+                className="btn"
+                disabled={Boolean(busyKey)}
+                onClick={async () => {
+                  setBusyKey("__ALL__");
+                  try {
+                    await onEnableAllFeatures();
+                  } finally {
+                    setBusyKey("");
+                  }
+                }}
+              >
+                {busyKey === "__ALL__" ? "Enabling..." : `Enable All Features (${disabledCount} off)`}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={categoryFilter === "ALL" ? "btn" : "btn btn-outline"}
+              style={{ padding: "6px 11px", fontSize: "12px" }}
+              onClick={() => setCategoryFilter("ALL")}
+            >
+              All ({totalCount})
+            </button>
+            {categories.map((cat) => {
+              const catItems = FEATURE_DEFINITIONS.filter((f) => f.category === cat);
+              const catOn = catItems.filter((f) => flags[f.key]).length;
+              return (
+                <button
+                  type="button"
+                  key={cat}
+                  className={categoryFilter === cat ? "btn" : "btn btn-outline"}
+                  style={{ padding: "6px 11px", fontSize: "12px" }}
+                  onClick={() => setCategoryFilter(cat)}
+                >
+                  {cat} ({catOn}/{catItems.length})
+                </button>
+              );
+            })}
+          </div>
+          <input
+            className="input"
+            style={{ maxWidth: "260px" }}
+            placeholder="Filter features..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {groupedCategories.map((group) => (
+        <div className="card" key={group.category} style={{ display: "grid", gap: "12px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h4 style={{ margin: 0, color: "#56a9ff" }}>{group.category}</h4>
+            <small style={{ color: "var(--text-secondary)" }}>
+              {group.items.filter((f) => flags[f.key]).length} / {group.items.length} active
+            </small>
+          </div>
+          <div style={{ display: "grid", gap: "10px" }}>
+            {group.items.map((feature) => {
+              const isOn = flags[feature.key];
+              const pausedByCalls = feature.key === "videoCallsEnabled" && !flags.callsEnabled;
+              const isSavingThis = busyKey === feature.key;
+              return (
+                <div
+                  key={feature.key}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "14px",
+                    padding: "10px 12px",
+                    borderRadius: "10px",
+                    background: "rgba(255, 255, 255, 0.03)",
+                    border: "1px solid var(--border-subtle)"
+                  }}
+                >
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <strong>{feature.title}</strong>
+                      <span className={`pill ${isOn && !pausedByCalls ? "pill-green" : "pill-red"}`}>
+                        {pausedByCalls ? "PAUSED" : isOn ? "ON" : "OFF"}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "12.5px", color: "var(--text-secondary)", marginTop: "3px" }}>
+                      {pausedByCalls
+                        ? `${feature.description} (paused while Voice & Video Calling is OFF)`
+                        : feature.description}
+                    </div>
+                  </div>
+                  {canManage && (
+                    <button
+                      type="button"
+                      className={isOn ? "btn btn-outline" : "btn"}
+                      style={{
+                        minWidth: "105px",
+                        borderColor: isOn ? "#ef4444" : "#22c55e",
+                        color: isOn ? "#fca5a5" : "#ffffff",
+                        background: isOn ? "transparent" : "#16a34a"
+                      }}
+                      disabled={Boolean(busyKey)}
+                      onClick={async () => {
+                        setBusyKey(feature.key);
+                        try {
+                          await onToggleFeature(feature, !isOn);
+                        } finally {
+                          setBusyKey("");
+                        }
+                      }}
+                    >
+                      {isSavingThis ? "Saving..." : isOn ? "Disable" : "Enable"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SystemControlsSection({ systemConfig, canManage, onSaveSystemConfig }) {
   const [draft, setDraft] = useState({
     maintenanceMode: Boolean(systemConfig?.maintenanceMode),
@@ -573,7 +755,7 @@ export function SystemControlsSection({ systemConfig, canManage, onSaveSystemCon
     announcementText: systemConfig?.announcementText || "",
     announcementLevel: systemConfig?.announcementLevel || "INFO",
     requireProForApp: Boolean(systemConfig?.requireProForApp),
-    subscriptionsMenuEnabled: systemConfig?.subscriptionsMenuEnabled === undefined ? true : Boolean(systemConfig?.subscriptionsMenuEnabled)
+    subscriptionsMenuEnabled: systemConfig?.subscriptionsMenuEnabled === undefined ? true : Boolean(systemConfig.subscriptionsMenuEnabled)
   });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -601,7 +783,10 @@ export function SystemControlsSection({ systemConfig, canManage, onSaveSystemCon
     setError("");
     setSaving(true);
     try {
-      await onSaveSystemConfig(draft);
+      await onSaveSystemConfig({
+        ...extractFeatureFlags(systemConfig),
+        ...draft
+      });
     } finally {
       setSaving(false);
     }

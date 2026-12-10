@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.monetization.model.BusinessRole
 import com.connect.chat.monetization.model.MonetizationFeature
 import com.connect.chat.ui.components.ZeroTraceSectionTag
@@ -88,8 +89,7 @@ fun BusinessAccountScreen(
     var createEmail by remember { mutableStateOf("") }
     var createPublic by remember { mutableStateOf(true) }
 
-    var inviteTargetUid by remember { mutableStateOf("") }
-    var inviteTargetEmail by remember { mutableStateOf("") }
+    var inviteTargetIdentifier by remember { mutableStateOf("") }
     var inviteRole by remember { mutableStateOf(BusinessRole.AGENT) }
     var lastIssuedInviteId by remember { mutableStateOf<String?>(null) }
 
@@ -107,16 +107,10 @@ fun BusinessAccountScreen(
                         color = tokens.secondaryText
                     )
                     OutlinedTextField(
-                        value = inviteTargetUid,
-                        onValueChange = { inviteTargetUid = it },
-                        label = { Text("Target ZeroTrace UID (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = inviteTargetEmail,
-                        onValueChange = { inviteTargetEmail = it },
-                        label = { Text("Or Target Email") },
+                        value = inviteTargetIdentifier,
+                        onValueChange = { inviteTargetIdentifier = it },
+                        label = { Text("Staff Email or @username") },
+                        placeholder = { Text("teammate@company.com or @username") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -136,22 +130,25 @@ fun BusinessAccountScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = !isBusy,
+                    enabled = !isBusy && inviteTargetIdentifier.isNotBlank(),
                     onClick = {
+                        val rawTarget = inviteTargetIdentifier.trim()
+                        val looksLikeEmail = rawTarget.contains("@") && !rawTarget.startsWith("@") && rawTarget.substringAfter("@").contains(".")
+                        val targetEmail = if (looksLikeEmail) rawTarget else ""
+                        val targetUsername = if (looksLikeEmail) "" else rawTarget.removePrefix("@")
                         scope.launch {
                             isBusy = true
                             val res = app.entitlementService.inviteBusinessMember(
                                 businessId = business!!.businessId,
-                                targetUid = inviteTargetUid.trim(),
-                                targetEmail = inviteTargetEmail.trim(),
+                                targetEmail = targetEmail,
+                                targetUsername = targetUsername,
                                 role = inviteRole
                             )
                             isBusy = false
                             res.onSuccess { invId ->
                                 lastIssuedInviteId = invId
                                 showInviteDialog = false
-                                inviteTargetUid = ""
-                                inviteTargetEmail = ""
+                                inviteTargetIdentifier = ""
                                 Toast.makeText(context, "Invitation created: $invId", Toast.LENGTH_LONG).show()
                             }.onFailure { err ->
                                 Toast.makeText(context, err.message ?: "Invite failed", Toast.LENGTH_LONG).show()
@@ -506,9 +503,17 @@ fun BusinessAccountScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Member ${member.uid.take(10)}", color = tokens.primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    val memberName = member.displayName
+                                        .takeIf { it.isNotBlank() && !PublicIdentityUtils.isInternalUidLike(it, member.uid) }
+                                        ?: "Team Member (${member.role.label})"
+                                    val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+                                        phoneOrHandle = member.publicHandle,
+                                        internalUid = member.uid
+                                    )
+                                    Text(memberName, color = tokens.primaryText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    val detailPrefix = if (safeHandle.isNotBlank()) "$safeHandle • " else ""
                                     Text(
-                                        text = "Role: ${member.role.label} • ${member.permissions.joinToString(", ")}",
+                                        text = "${detailPrefix}Role: ${member.role.label} • ${member.permissions.joinToString(", ")}",
                                         color = tokens.secondaryText,
                                         fontSize = 11.sp
                                     )

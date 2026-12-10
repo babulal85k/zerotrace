@@ -10,7 +10,8 @@ enum class MessageType {
     VIDEO,
     FILE,
     CALL_LOG,
-    SYSTEM
+    SYSTEM,
+    ANNOUNCEMENT
 }
 
 @Serializable
@@ -170,7 +171,8 @@ data class Contact(
     val lastSeen: Long = System.currentTimeMillis(),
     val isOnline: Boolean = false,
     val isSaved: Boolean = true,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val isFavorite: Boolean = false
 )
 
 @Serializable
@@ -188,7 +190,16 @@ data class Conversation(
     val isLocked: Boolean = false,
     val isMuted: Boolean = false,
     val isOnline: Boolean = false,
-    val lastMessageStatus: MessageStatus = MessageStatus.READ
+    val lastMessageStatus: MessageStatus = MessageStatus.READ,
+    val isGroup: Boolean = false,
+    val groupId: String? = null,
+    val myGroupRole: String? = null,
+    val memberCount: Int = 0,
+    val botsEnabled: Boolean = true,
+    val groupCategory: String = "GENERAL",
+    val groupDescription: String = "",
+    val notificationPref: String = "ALL",
+    val pinnedMessageId: String? = null
 )
 
 @Serializable
@@ -206,7 +217,34 @@ data class Message(
     val mediaFileName: String? = null,
     val mediaMimeType: String? = null,
     val mediaSizeBytes: Long? = null,
-    val isDeviceOnly: Boolean = true
+    val isDeviceOnly: Boolean = true,
+    val replyToMessageId: String? = null,
+    val replySenderName: String? = null,
+    val replyPreview: String? = null,
+    val replyType: MessageType? = null,
+    val editedAt: Long? = null,
+    val isForwarded: Boolean = false,
+    val forwardedFromName: String? = null,
+    val isPinned: Boolean = false,
+    val pinnedAt: Long? = null,
+    val senderType: String = "HUMAN",
+    val botId: String? = null,
+    val botOwnerAdminId: String? = null,
+    val senderDisplayName: String? = null,
+    val isAnnouncement: Boolean = false,
+    val acknowledgedByCount: Int = 0,
+    val hasAcknowledged: Boolean = false,
+    val groupId: String? = null
+)
+
+@Serializable
+data class MessageReaction(
+    val messageId: String,
+    val conversationId: String,
+    val reactorId: String,
+    val reactorName: String = "",
+    val emoji: String,
+    val timestamp: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -218,7 +256,11 @@ data class CallRecord(
     val callType: CallType,
     val direction: CallDirection,
     val timestamp: Long = System.currentTimeMillis(),
-    val durationSeconds: Int = 0
+    val durationSeconds: Int = 0,
+    val isGroup: Boolean = false,
+    val groupId: String? = null,
+    val participantCount: Int = 1,
+    val callStatus: String = ""
 )
 
 data class StorageStats(

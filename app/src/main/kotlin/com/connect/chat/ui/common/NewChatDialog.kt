@@ -4,19 +4,22 @@ import android.content.Context
 import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AlternateEmail
@@ -68,12 +72,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -81,6 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.connect.chat.ConnectApp
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.DiscoverySearchChannel
 import com.connect.chat.monetization.ZeroTraceSponsoredAdCard
@@ -119,6 +132,10 @@ fun NewConversationBottomSheet(
     contactAvatarPhotos: Map<String, String> = emptyMap(),
     initialMode: NewChatSheetMode = NewChatSheetMode.FIND_PEOPLE,
     searchRevision: Long = 0L,
+    peopleSearchEnabled: Boolean = true,
+    invitesEnabled: Boolean = true,
+    callsEnabled: Boolean = true,
+    videoCallsEnabled: Boolean = true,
     onSearchRemoteUsers: suspend (String, DiscoverySearchChannel) -> List<Contact>,
     onDiscoverContacts: suspend (List<Pair<String, String>>) -> List<Contact> = { emptyList() },
     onVerifyDiscoverable: suspend (String, DiscoverySearchChannel) -> Boolean = { _, _ -> true },
@@ -147,7 +164,11 @@ fun NewConversationBottomSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var activeMode by remember(initialMode) { mutableStateOf(initialMode) }
+    var activeMode by remember(initialMode, peopleSearchEnabled) {
+        mutableStateOf(
+            if (peopleSearchEnabled) initialMode else NewChatSheetMode.NEW_CONVERSATION
+        )
+    }
     var searchQuery by remember { mutableStateOf("") }
     var remoteResults by remember { mutableStateOf<List<Contact>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
@@ -182,7 +203,12 @@ fun NewConversationBottomSheet(
         contactsPermissionDenied = !granted
     }
 
-    LaunchedEffect(activeMode, hasContactsPermission, searchRevision, resumeCounter) {
+    LaunchedEffect(activeMode, hasContactsPermission, searchRevision, resumeCounter, peopleSearchEnabled) {
+        if (!peopleSearchEnabled) {
+            discoveredBookContacts = emptyList()
+            isLoadingDeviceContacts = false
+            return@LaunchedEffect
+        }
         if (activeMode == NewChatSheetMode.FIND_CONTACTS && hasContactsPermission) {
             if (discoveredBookContacts.isEmpty()) {
                 isLoadingDeviceContacts = true
@@ -246,11 +272,11 @@ fun NewConversationBottomSheet(
         }
     }
 
-    LaunchedEffect(searchQuery, activeMode, searchRevision, resumeCounter, blockedContactIds) {
+    LaunchedEffect(searchQuery, activeMode, searchRevision, resumeCounter, blockedContactIds, peopleSearchEnabled) {
         val trimmed = searchQuery.trim()
         searchError = null
         remoteResults = emptyList()
-        if (!isEligibleRemoteQuery(trimmed, activeMode)) {
+        if (!peopleSearchEnabled || !isEligibleRemoteQuery(trimmed, activeMode)) {
             isSearching = false
             hasSearched = false
             return@LaunchedEffect
@@ -290,7 +316,7 @@ fun NewConversationBottomSheet(
             }
             val combined = LinkedHashMap<String, Contact>()
             matchingSaved.forEach { combined[it.id] = it }
-            if (isEligibleRemoteQuery(trimmed, activeMode)) {
+            if (peopleSearchEnabled && isEligibleRemoteQuery(trimmed, activeMode)) {
                 remoteResults.forEach { remote ->
                     val existing = combined[remote.id]
                     if (existing != null) {
@@ -304,97 +330,196 @@ fun NewConversationBottomSheet(
         }
     }
 
+    val density = LocalDensity.current
+    val sheetDragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = remember(density) { with(density) { 88.dp.toPx() } }
+    val dismissVelocityPx = remember(density) { with(density) { 650.dp.toPx() } }
+
+    fun dismissSheet() {
+        scope.launch { sheetState.hide() }.invokeOnCompletion {
+            if (!sheetState.isVisible) {
+                onDismiss()
+            }
+        }
+    }
+
+    // Downward-only nested scroll for sheet dismissal; strictly blocks upward overscroll/fling bounce.
+    val downwardDismissNestedScroll = remember(dismissThresholdPx, dismissVelocityPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val current = sheetDragOffsetY.value
+                if (current > 0f && available.y < 0f && source == NestedScrollSource.UserInput) {
+                    val consumedY = maxOf(available.y, -current)
+                    val next = (current + consumedY).coerceAtLeast(0f)
+                    scope.launch { sheetDragOffsetY.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val next = (sheetDragOffsetY.value + available.y).coerceAtLeast(0f)
+                    scope.launch { sheetDragOffsetY.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                // Consume upward overscroll remainder so ModalBottomSheet never bounces or shifts.
+                if (source == NestedScrollSource.UserInput && available.y < 0f) {
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val current = sheetDragOffsetY.value
+                if (current > 0f) {
+                    if (current > dismissThresholdPx || available.y > dismissVelocityPx) {
+                        dismissSheet()
+                    } else {
+                        sheetDragOffsetY.animateTo(0f, tween(180))
+                    }
+                    return available
+                }
+                return if (available.y < 0f) available else Velocity.Zero
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetGesturesEnabled = false,
         containerColor = if (tokens.isDark) tokens.secondaryBg else tokens.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
+                .fillMaxHeight(0.90f)
+                .graphicsLayer { translationY = sheetDragOffsetY.value }
+                .nestedScroll(downwardDismissNestedScroll)
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 18.dp)
+                .padding(bottom = 14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Private Discovery",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.1.sp,
-                        color = tokens.primaryAccent
-                    )
-                    Text(
-                        text = "New Conversation",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = tokens.primaryText
-                    )
-                    Text(
-                        text = "Connect privately without public directory exposure",
-                        fontSize = 12.sp,
-                        color = tokens.secondaryText
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = tokens.surface,
-                    border = BorderStroke(0.75.dp, tokens.divider),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 5 Action Options Selector
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                NewChatSheetMode.entries.forEach { mode ->
-                    val selected = activeMode == mode
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) tokens.primaryAccent else tokens.surface,
-                        border = BorderStroke(0.75.dp, if (selected) tokens.primaryAccent else tokens.divider),
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clickable {
-                                activeMode = mode
-                                if (mode == NewChatSheetMode.FIND_CONTACTS && !hasContactsPermission) {
-                                    contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
+                    .pointerInput(dismissThresholdPx) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                val current = sheetDragOffsetY.value
+                                val next = (current + dragAmount).coerceAtLeast(0f)
+                                if (dragAmount > 0f || current > 0f) {
+                                    change.consume()
+                                    scope.launch { sheetDragOffsetY.snapTo(next) }
+                                }
+                            },
+                            onDragEnd = {
+                                scope.launch {
+                                    if (sheetDragOffsetY.value > dismissThresholdPx) {
+                                        dismissSheet()
+                                    } else if (sheetDragOffsetY.value > 0f) {
+                                        sheetDragOffsetY.animateTo(0f, tween(180))
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    if (sheetDragOffsetY.value > 0f) {
+                                        sheetDragOffsetY.animateTo(0f, tween(180))
+                                    }
                                 }
                             }
+                        )
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Private Discovery",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.1.sp,
+                            color = tokens.primaryAccent
+                        )
+                        Text(
+                            text = "New Conversation",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = tokens.primaryText
+                        )
+                        Text(
+                            text = "Connect privately without public directory exposure",
+                            fontSize = 12.sp,
+                            color = tokens.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.surface,
+                        border = BorderStroke(0.75.dp, tokens.divider),
+                        modifier = Modifier.size(44.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        IconButton(onClick = { dismissSheet() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = tokens.secondaryText, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Action Options Selector
+                val availableModes = remember(peopleSearchEnabled) {
+                    if (peopleSearchEnabled) NewChatSheetMode.entries else listOf(NewChatSheetMode.NEW_CONVERSATION)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    availableModes.forEach { mode ->
+                        val selected = activeMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) tokens.primaryAccent else tokens.surface,
+                            border = BorderStroke(0.75.dp, if (selected) tokens.primaryAccent else tokens.divider),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clickable {
+                                    activeMode = mode
+                                    if (mode == NewChatSheetMode.FIND_CONTACTS && !hasContactsPermission) {
+                                        contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
+                                    }
+                                }
                         ) {
-                            Icon(
-                                mode.icon,
-                                contentDescription = null,
-                                tint = if (selected) tokens.onAccent else tokens.primaryAccent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = mode.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) tokens.onAccent else tokens.primaryText
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    mode.icon,
+                                    contentDescription = null,
+                                    tint = if (selected) tokens.onAccent else tokens.primaryAccent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) tokens.onAccent else tokens.primaryText
+                                )
+                            }
                         }
                     }
                 }
@@ -402,103 +527,74 @@ fun NewConversationBottomSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Invite Friends entry point available inside New Conversation & Find People
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = tokens.primaryAccent.copy(alpha = 0.11f),
-                border = BorderStroke(0.75.dp, tokens.primaryAccent.copy(alpha = 0.36f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenInviteFriends)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = null,
-                        tint = tokens.primaryAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Invite Friends to ZeroTrace",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.primaryText
-                        )
-                        Text(
-                            text = "Share link, QR code, or referral code — works even when hidden",
-                            fontSize = 11.sp,
-                            color = tokens.secondaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = "Invite",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.primaryAccent
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
             if (activeMode == NewChatSheetMode.FIND_CONTACTS) {
                 if (!hasContactsPermission) {
-                    GlassCard(shape = ZeroTraceRadius.cardShape) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                Icons.Default.Contacts,
-                                contentDescription = null,
-                                tint = tokens.primaryAccent,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Find Contacts on ZeroTrace",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = tokens.primaryText
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (contactsPermissionDenied) {
-                                    "Contacts permission was denied. Grant it in Settings to look up phonebook contacts on ZeroTrace."
-                                } else {
-                                    "Permission is only requested now so you can match people from your address book."
-                                },
-                                fontSize = 12.sp,
-                                color = tokens.secondaryText
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Button(
-                                onClick = {
-                                    if (contactsPermissionDenied) {
-                                        PermissionUtils.openAppSettings(context)
-                                    } else {
-                                        contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
+                            if (invitesEnabled) {
+                                SheetInviteFriendsBanner(
+                                    onClick = onOpenInviteFriends
+                                )
+                            }
+                            GlassCard(shape = ZeroTraceRadius.cardShape) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        Icons.Default.Contacts,
+                                        contentDescription = null,
+                                        tint = tokens.primaryAccent,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Find Contacts on ZeroTrace",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = tokens.primaryText
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (contactsPermissionDenied) {
+                                            "Contacts permission was denied. Grant it in Settings to look up phonebook contacts on ZeroTrace."
+                                        } else {
+                                            "Permission is only requested now so you can match people from your address book."
+                                        },
+                                        fontSize = 12.sp,
+                                        color = tokens.secondaryText
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Button(
+                                        onClick = {
+                                            if (contactsPermissionDenied) {
+                                                PermissionUtils.openAppSettings(context)
+                                            } else {
+                                                contactsPermLauncher.launch(PermissionUtils.contactsPermissions())
+                                            }
+                                        },
+                                        shape = ZeroTraceRadius.buttonShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = tokens.primaryAccent,
+                                            contentColor = tokens.onAccent
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (contactsPermissionDenied) "Open Settings" else "Allow Contacts Access",
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
-                                },
-                                shape = ZeroTraceRadius.buttonShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = tokens.primaryAccent,
-                                    contentColor = tokens.onAccent
-                                )
-                            ) {
-                                Text(
-                                    text = if (contactsPermissionDenied) "Open Settings" else "Allow Contacts Access",
-                                    fontWeight = FontWeight.Bold
-                                )
+                                }
                             }
                         }
                     }
@@ -506,7 +602,7 @@ fun NewConversationBottomSheet(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Filter phonebook contacts...", fontSize = 13.sp) },
+                        placeholder = { Text("Filter phonebook contacts...", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent) },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
@@ -525,91 +621,106 @@ fun NewConversationBottomSheet(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    if (isLoadingDeviceContacts) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = tokens.primaryAccent, strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text("Matching discoverable contacts...", fontSize = 13.sp, color = tokens.secondaryText)
-                        }
-                    } else {
-                        val q = searchQuery.trim()
-                        val filteredMatches = remember(discoveredBookContacts, q, savedContactIds) {
-                            discoveredBookContacts
-                                .map { it.copy(isSaved = it.id in savedContactIds) }
-                                .filter { q.isBlank() || it.name.contains(q, ignoreCase = true) || it.phoneOrHandle.contains(q, ignoreCase = true) }
+                    val q = searchQuery.trim()
+                    val filteredMatches = remember(discoveredBookContacts, q, savedContactIds) {
+                        discoveredBookContacts
+                            .map { it.copy(isSaved = it.id in savedContactIds) }
+                            .filter { q.isBlank() || it.name.contains(q, ignoreCase = true) || it.phoneOrHandle.contains(q, ignoreCase = true) }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (invitesEnabled) {
+                            item(key = "invite_friends_contacts") {
+                                SheetInviteFriendsBanner(
+                                    onClick = onOpenInviteFriends
+                                )
+                            }
                         }
                         if (!searchError.isNullOrBlank()) {
-                            Text(
-                                text = searchError!!,
-                                fontSize = 12.sp,
-                                color = tokens.error,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
+                            item(key = "contacts_search_error") {
+                                Text(
+                                    text = searchError!!,
+                                    fontSize = 12.sp,
+                                    color = tokens.error,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
                         }
-                        if (filteredMatches.isEmpty()) {
-                            Text(
-                                text = "No discoverable ZeroTrace users matched from your contacts. Only users who enable Contact-based discovery and allow you to find them appear here.",
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                color = tokens.secondaryText,
-                                modifier = Modifier.padding(vertical = 20.dp)
-                            )
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 180.dp, max = 320.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(filteredMatches, key = { it.id }) { contact ->
-                                    SheetContactRow(
-                                        contact = contact,
-                                        isSaved = contact.id in savedContactIds,
-                                        photoPath = contactAvatarPhotos[contact.id],
-                                        onSave = {
-                                            scope.launch {
-                                                val ok = runCatching {
-                                                    onVerifyDiscoverable(contact.id, DiscoverySearchChannel.CONTACT_DISCOVERY)
-                                                }.getOrDefault(false)
-                                                if (ok) {
-                                                    onSaveContact(contact)
-                                                } else {
-                                                    discoveredBookContacts = discoveredBookContacts.filterNot { it.id == contact.id }
-                                                    android.widget.Toast.makeText(
-                                                        context,
-                                                        "This user is no longer discoverable",
-                                                        android.widget.Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
-                                            }
-                                        },
-                                        onChat = { onSelectContact(contact) },
-                                        onAudioCall = { onStartAudioCall(contact) },
-                                        onVideoCall = { onStartVideoCall(contact) },
-                                        onDelete = { contactPendingDelete = contact }
-                                    )
+                        if (isLoadingDeviceContacts) {
+                            item(key = "contacts_loading") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = tokens.primaryAccent, strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text("Matching discoverable contacts...", fontSize = 13.sp, color = tokens.secondaryText)
                                 }
+                            }
+                        } else if (filteredMatches.isEmpty()) {
+                            item(key = "contacts_empty") {
+                                Text(
+                                    text = "No discoverable ZeroTrace users matched from your contacts. Only users who enable Contact-based discovery and allow you to find them appear here.",
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    color = tokens.secondaryText,
+                                    modifier = Modifier.padding(vertical = 20.dp)
+                                )
+                            }
+                        } else {
+                            items(filteredMatches, key = { "book_${it.id}" }) { contact ->
+                                SheetContactRow(
+                                    contact = contact,
+                                    isSaved = contact.id in savedContactIds,
+                                    photoPath = contactAvatarPhotos[contact.id],
+                                    onSave = {
+                                        scope.launch {
+                                            val ok = runCatching {
+                                                onVerifyDiscoverable(contact.id, DiscoverySearchChannel.CONTACT_DISCOVERY)
+                                            }.getOrDefault(false)
+                                            if (ok) {
+                                                onSaveContact(contact)
+                                            } else {
+                                                discoveredBookContacts = discoveredBookContacts.filterNot { it.id == contact.id }
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "This user is no longer discoverable",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    onChat = { onSelectContact(contact) },
+                                    onAudioCall = { onStartAudioCall(contact) },
+                                    onVideoCall = { onStartVideoCall(contact) },
+                                    callsEnabled = callsEnabled,
+                                    videoCallsEnabled = videoCallsEnabled,
+                                    onDelete = { contactPendingDelete = contact }
+                                )
                             }
                         }
                     }
                 }
             } else {
-                val placeholderText = when (activeMode) {
-                    NewChatSheetMode.SEARCH_USERNAME -> "Enter exact username / display name (3+ chars)"
-                    NewChatSheetMode.SEARCH_EMAIL -> "Enter exact email ID (name@domain.com)"
-                    NewChatSheetMode.NEW_CONVERSATION -> "Filter saved contacts or enter Email / Mobile"
-                    NewChatSheetMode.FIND_PEOPLE, NewChatSheetMode.FIND_CONTACTS -> "Exact Email ID, Username, or Mobile No."
+                val placeholderText = when {
+                    !peopleSearchEnabled -> "Filter saved contacts..."
+                    activeMode == NewChatSheetMode.SEARCH_USERNAME -> "Enter exact username / display name (3+ chars)"
+                    activeMode == NewChatSheetMode.SEARCH_EMAIL -> "Enter exact email ID (name@domain.com)"
+                    activeMode == NewChatSheetMode.NEW_CONVERSATION -> "Filter saved contacts or enter Email / Mobile"
+                    else -> "Exact Email ID, Username, or Mobile No."
                 }
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text(placeholderText, fontSize = 13.sp) },
+                    placeholder = { Text(placeholderText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = tokens.primaryAccent) },
                     trailingIcon = {
                         if (isSearching) {
@@ -643,7 +754,7 @@ fun NewConversationBottomSheet(
                     keyboardActions = KeyboardActions(
                         onSearch = {
                             val trimmed = searchQuery.trim()
-                            if (isEligibleRemoteQuery(trimmed, activeMode)) {
+                            if (peopleSearchEnabled && isEligibleRemoteQuery(trimmed, activeMode)) {
                                 scope.launch {
                                     isSearching = true
                                     searchError = null
@@ -670,53 +781,65 @@ fun NewConversationBottomSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (!searchError.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = searchError!!,
-                        fontSize = 12.sp,
-                        color = tokens.error
-                    )
-                }
+                Spacer(modifier = Modifier.height(10.dp))
 
-                Spacer(modifier = Modifier.height(12.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (invitesEnabled) {
+                        item(key = "invite_friends_banner") {
+                            SheetInviteFriendsBanner(
+                                onClick = onOpenInviteFriends
+                            )
+                        }
+                    }
 
-                if (displayedContacts.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        val trimmed = searchQuery.trim()
-                        Text(
-                            text = when {
-                                trimmed.isBlank() -> "No saved contacts yet. Search by username, email, or phone to add someone."
-                                !isEligibleRemoteQuery(trimmed, activeMode) -> "Keep typing a complete Email ID, Username (3+ chars), or Mobile No. (7+ digits)."
-                                hasSearched -> "No discoverable ZeroTrace user found matching \"$trimmed\""
-                                else -> "Searching ZeroTrace directory..."
-                            },
-                            fontSize = 13.sp,
-                            color = tokens.secondaryText
-                        )
+                    if (!searchError.isNullOrBlank()) {
+                        item(key = "discovery_search_error") {
+                            Text(
+                                text = searchError!!,
+                                fontSize = 12.sp,
+                                color = tokens.error
+                            )
+                        }
                     }
-                } else {
-                    if (searchQuery.isBlank()) {
-                        ZeroTraceSectionTag(
-                            label = "Saved Contacts",
-                            trailing = "${displayedContacts.size}",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        )
-                    }
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 160.dp, max = 330.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+
+                    if (displayedContacts.isEmpty()) {
+                        item(key = "discovery_empty_state") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val trimmed = searchQuery.trim()
+                                Text(
+                                    text = when {
+                                        trimmed.isBlank() -> "No saved contacts yet. Search by username, email, or phone to add someone."
+                                        !isEligibleRemoteQuery(trimmed, activeMode) -> "Keep typing a complete Email ID, Username (3+ chars), or Mobile No. (7+ digits)."
+                                        hasSearched -> "No discoverable ZeroTrace user found matching \"$trimmed\""
+                                        else -> "Searching ZeroTrace directory..."
+                                    },
+                                    fontSize = 13.sp,
+                                    color = tokens.secondaryText
+                                )
+                            }
+                        }
+                    } else {
+                        if (searchQuery.isBlank()) {
+                            item(key = "saved_contacts_header") {
+                                ZeroTraceSectionTag(
+                                    label = "Saved Contacts",
+                                    trailing = "${displayedContacts.size}",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp)
+                                )
+                            }
+                        }
                         items(displayedContacts, key = { it.id }) { contact ->
                             SheetContactRow(
                                 contact = contact,
@@ -743,6 +866,8 @@ fun NewConversationBottomSheet(
                                 onChat = { onSelectContact(contact) },
                                 onAudioCall = { onStartAudioCall(contact) },
                                 onVideoCall = { onStartVideoCall(contact) },
+                                callsEnabled = callsEnabled,
+                                videoCallsEnabled = videoCallsEnabled,
                                 onDelete = { contactPendingDelete = contact }
                             )
                         }
@@ -763,11 +888,18 @@ fun NewConversationBottomSheet(
             )
 
             contactPendingDelete?.let { target ->
+                val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+                    phoneOrHandle = target.phoneOrHandle,
+                    email = target.email,
+                    phoneNumber = target.phoneNumber,
+                    internalUid = target.id
+                )
+                val targetDesc = if (safeHandle.isNotBlank()) "${target.name} ($safeHandle)" else target.name
                 AlertDialog(
                     onDismissRequest = { contactPendingDelete = null },
-                    title = { Text("Delete Saved User ID?") },
+                    title = { Text("Delete Saved Contact?") },
                     text = {
-                        Text("Remove ${target.name} (${target.phoneOrHandle}) and delete their local chat history from this device?")
+                        Text("Remove $targetDesc and delete their local chat history from this device?")
                     },
                     confirmButton = {
                         Button(
@@ -792,10 +924,63 @@ fun NewConversationBottomSheet(
 }
 
 @Composable
+private fun SheetInviteFriendsBanner(
+    onClick: () -> Unit
+) {
+    val tokens = LocalZeroTraceTokens.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = tokens.primaryAccent.copy(alpha = 0.08f),
+        border = BorderStroke(0.75.dp, tokens.primaryAccent.copy(alpha = 0.28f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.Share,
+                contentDescription = null,
+                tint = tokens.primaryAccent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Invite Friends to ZeroTrace",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.primaryText
+                )
+                Text(
+                    text = "Share link, QR code, or referral code — works even when hidden",
+                    fontSize = 11.sp,
+                    color = tokens.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "Invite",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = tokens.primaryAccent
+            )
+        }
+    }
+}
+
+@Composable
 private fun SheetContactRow(
     contact: Contact,
     isSaved: Boolean,
     photoPath: String? = null,
+    callsEnabled: Boolean = true,
+    videoCallsEnabled: Boolean = true,
     onSave: () -> Unit,
     onChat: () -> Unit,
     onAudioCall: () -> Unit,
@@ -804,15 +989,22 @@ private fun SheetContactRow(
 ) {
     val tokens = LocalZeroTraceTokens.current
     val handleLine = if (isSaved) {
-        listOfNotNull(
-            contact.email.takeIf { it.isNotBlank() },
-            contact.phoneNumber.takeIf { it.isNotBlank() }
-        ).distinct().joinToString(" • ").ifBlank { contact.phoneOrHandle }
+        PublicIdentityUtils.formatContactSubtitle(
+            phoneOrHandle = contact.phoneOrHandle,
+            email = contact.email,
+            phoneNumber = contact.phoneNumber,
+            internalUid = contact.id
+        )
     } else {
         listOfNotNull(
-            contact.phoneOrHandle.takeIf { it.isNotBlank() },
+            PublicIdentityUtils.resolvePublicHandle(
+                phoneOrHandle = contact.phoneOrHandle,
+                email = contact.email,
+                phoneNumber = contact.phoneNumber,
+                internalUid = contact.id
+            ).takeIf { it.isNotBlank() },
             contact.statusMessage.takeIf { it.isNotBlank() }
-        ).joinToString(" • ")
+        ).joinToString(" • ").ifBlank { PublicIdentityUtils.DEFAULT_PUBLIC_DISPLAY_NAME }
     }
 
     GlassCard(
@@ -829,7 +1021,7 @@ private fun SheetContactRow(
         ) {
             AvatarView(
                 name = contact.name,
-                seed = contact.avatarSeed.ifBlank { contact.id },
+                seed = PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
                 size = 42.dp,
                 isOnline = contact.isOnline,
                 photoPath = photoPath
@@ -850,7 +1042,7 @@ private fun SheetContactRow(
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Saved ID",
+                            contentDescription = "Saved Contact",
                             tint = tokens.primaryAccent,
                             modifier = Modifier.size(14.dp)
                         )
@@ -878,18 +1070,22 @@ private fun SheetContactRow(
                 ) {
                     Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Save ID", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Save Contact", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onChat, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chat", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onAudioCall, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onVideoCall, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
+                    if (callsEnabled) {
+                        IconButton(onClick = onAudioCall, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
+                        }
+                        if (videoCallsEnabled) {
+                            IconButton(onClick = onVideoCall, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = tokens.primaryAccent, modifier = Modifier.size(19.dp))
+                            }
+                        }
                     }
                     IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Contact ID", tint = tokens.error, modifier = Modifier.size(18.dp))
@@ -1153,11 +1349,12 @@ fun NewChatDialog(
                     ) {
                         items(displayedContacts, key = { it.id }) { contact ->
                             val isSaved = contact.id in savedContactIds
-                            val handleLine = listOfNotNull(
-                                contact.email.takeIf { it.isNotBlank() },
-                                contact.phoneNumber.takeIf { it.isNotBlank() }
-                            ).distinct().joinToString(" • ")
-                                .ifBlank { contact.phoneOrHandle }
+                            val handleLine = PublicIdentityUtils.formatContactSubtitle(
+                                phoneOrHandle = contact.phoneOrHandle,
+                                email = contact.email,
+                                phoneNumber = contact.phoneNumber,
+                                internalUid = contact.id
+                            )
 
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -1179,7 +1376,7 @@ fun NewChatDialog(
                                 ) {
                                     AvatarView(
                                         name = contact.name,
-                                        seed = contact.avatarSeed.ifBlank { contact.id },
+                                        seed = PublicIdentityUtils.opaqueAvatarSeed(contact.id, contact.avatarSeed),
                                         size = 40.dp,
                                         isOnline = contact.isOnline
                                     )
@@ -1198,7 +1395,7 @@ fun NewChatDialog(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Icon(
                                                     imageVector = Icons.Default.CheckCircle,
-                                                    contentDescription = "Saved ID",
+                                                    contentDescription = "Saved Contact",
                                                     tint = tokens.success,
                                                     modifier = Modifier.size(14.dp)
                                                 )
@@ -1232,7 +1429,7 @@ fun NewChatDialog(
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Save ID", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("Save Contact", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1275,7 +1472,7 @@ fun NewChatDialog(
                                             ) {
                                                 Icon(
                                                     Icons.Default.DeleteOutline,
-                                                    contentDescription = "Delete Contact ID",
+                                                    contentDescription = "Delete Contact",
                                                     tint = tokens.error,
                                                     modifier = Modifier.size(18.dp)
                                                 )
@@ -1289,11 +1486,18 @@ fun NewChatDialog(
                 }
 
                 contactPendingDelete?.let { target ->
+                    val safeHandle = PublicIdentityUtils.resolvePublicHandle(
+                        phoneOrHandle = target.phoneOrHandle,
+                        email = target.email,
+                        phoneNumber = target.phoneNumber,
+                        internalUid = target.id
+                    )
+                    val targetDesc = if (safeHandle.isNotBlank()) "${target.name} ($safeHandle)" else target.name
                     AlertDialog(
                         onDismissRequest = { contactPendingDelete = null },
-                        title = { Text("Delete Saved User ID?") },
+                        title = { Text("Delete Saved Contact?") },
                         text = {
-                            Text("Remove ${target.name} (${target.phoneOrHandle}) and delete their local chat history from this device?")
+                            Text("Remove $targetDesc and delete their local chat history from this device?")
                         },
                         confirmButton = {
                             Button(

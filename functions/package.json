@@ -6,13 +6,14 @@
     "node": "22"
   },
   "scripts": {
-    "test": "node --test test/discoverability.test.js test/invitePolicy.test.js test/monetization.test.js test/platformAdmin.test.js",
-    "test:emulator": "firebase emulators:exec --only database,firestore,auth,functions \"node --test test/emulator.test.js\""
+    "test": "node --test test/discoverability.test.js test/invitePolicy.test.js test/monetization.test.js test/platformAdmin.test.js test/smartReplyPolicy.test.js test/botSystem.test.js test/groupCalls.test.js",
+    "test:emulator": "firebase emulators:exec --only database,firestore,auth,functions \"node --test --test-concurrency=1 test/emulator.test.js test/botEmulator.test.js test/groupCallsEmulator.test.js\""
   },
   "dependencies": {
     "firebase-admin": "^13.4.0",
     "firebase-functions": "^6.3.2",
-    "google-auth-library": "^9.15.1"
+    "google-auth-library": "^9.15.1",
+    "livekit-server-sdk": "^2.20.2"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^3.0.4"

@@ -32,8 +32,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Videocam
+import com.connect.chat.ui.common.FeatureDisabledPlaceholder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +68,7 @@ import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.components.ZeroTraceSectionTag
 import com.connect.chat.ui.components.ZeroTraceStatusChip
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
 import com.connect.chat.ui.theme.ZeroTraceNumericStyle
 import com.connect.chat.ui.theme.ZeroTraceRadius
@@ -87,12 +90,27 @@ private enum class CallFilter(val label: String) {
 fun CallsTabContent(
     calls: List<CallRecord>,
     contactAvatarPhotos: Map<String, String> = emptyMap(),
+    isFeatureEnabled: Boolean = true,
+    isVideoCallsEnabled: Boolean = true,
     onCallBack: (CallRecord, CallType) -> Unit,
+    onGroupCallBack: (CallRecord, CallType) -> Unit = { _, _ -> },
     onNewCall: () -> Unit,
     onDeleteCall: (CallRecord) -> Unit = {},
     onDeleteSelectedCalls: (Set<String>) -> Unit = {},
     onClearAllCalls: () -> Unit = {}
 ) {
+    if (!isFeatureEnabled) {
+        FeatureDisabledPlaceholder(
+            title = "Calling Disabled",
+            message = "Voice and video calling has been temporarily disabled by the administrator.",
+            icon = Icons.Default.Call
+        )
+        return
+    }
+    val themeConfig = LocalThemeConfig.current
+    val dims = themeConfig.dimensions
+    val shapes = themeConfig.shapes
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
     var activeFilter by remember { mutableStateOf(CallFilter.ALL) }
     var selectedCallIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -170,18 +188,18 @@ fun CallsTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = dims.listBottomContentPadding),
+        verticalArrangement = Arrangement.spacedBy(dims.cardVerticalSpacing + 4.dp)
     ) {
         if (isSelectionMode) {
-            item(key = "calls_selection_bar") {
+            item(key = "calls_selection_bar", contentType = "calls_selection_bar") {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = shapes.cardShape,
                     color = tokens.primaryAccent.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.5f)),
+                    border = BorderStroke(effects.selectedCardBorderWidth, tokens.primaryAccent.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
+                        .padding(horizontal = dims.cardHorizontalMargin)
                 ) {
                     Row(
                         modifier = Modifier
@@ -262,11 +280,11 @@ fun CallsTabContent(
         }
 
         // Call Summary Telemetry Strip
-        item(key = "calls_telemetry_strip") {
+        item(key = "calls_telemetry_strip", contentType = "calls_telemetry_strip") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = dims.cardHorizontalMargin),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CallTelemetryTile(
@@ -291,12 +309,12 @@ fun CallsTabContent(
         }
 
         // Custom Segmented Filter Rail + Clear All Action
-        item(key = "calls_filter_rail") {
+        item(key = "calls_filter_rail", contentType = "calls_filter_rail") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                    .padding(horizontal = dims.cardHorizontalMargin, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -377,7 +395,7 @@ fun CallsTabContent(
         }
 
         if (filteredCalls.isEmpty()) {
-            item(key = "calls_empty") {
+            item(key = "calls_empty", contentType = "calls_empty") {
                 GlassCard(
                     shape = ZeroTraceRadius.elevatedCardShape,
                     elevated = true,
@@ -436,7 +454,7 @@ fun CallsTabContent(
             }
         } else {
             groupedCalls.forEach { (sectionTitle, sectionItems) ->
-                item(key = "hdr_$sectionTitle") {
+                item(key = "hdr_$sectionTitle", contentType = "call_section_header") {
                     ZeroTraceSectionTag(
                         label = sectionTitle,
                         trailing = "${sectionItems.size}",
@@ -446,7 +464,7 @@ fun CallsTabContent(
                     )
                 }
 
-                items(sectionItems, key = { it.id }) { call ->
+                items(sectionItems, key = { it.id }, contentType = { "call_row" }) { call ->
                     val isMissed = call.direction == CallDirection.MISSED
                     val isSelected = call.id in selectedCallIds
                     val (dirIcon, dirTint, dirLabel) = when (call.direction) {
@@ -513,12 +531,12 @@ fun CallsTabContent(
                         }
                     ) {
                         GlassCard(
-                            shape = ZeroTraceRadius.cardShape,
+                            shape = shapes.cardShape,
                             selected = isSelected || isMissed,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(ZeroTraceRadius.cardShape)
+                                .padding(horizontal = dims.cardHorizontalMargin)
+                                .clip(shapes.cardShape)
                                 .combinedClickable(
                                     onClick = {
                                         if (isSelectionMode) {
@@ -528,7 +546,11 @@ fun CallsTabContent(
                                                 selectedCallIds + call.id
                                             }
                                         } else {
-                                            onCallBack(call, call.callType)
+                                            if (call.isGroup && !call.groupId.isNullOrBlank()) {
+                                                onGroupCallBack(call, call.callType)
+                                            } else {
+                                                onCallBack(call, call.callType)
+                                            }
                                         }
                                     },
                                     onLongClick = {
@@ -543,7 +565,10 @@ fun CallsTabContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(
+                                        horizontal = dims.cardInnerPaddingHorizontal,
+                                        vertical = dims.cardInnerPaddingVertical
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (isSelectionMode) {
@@ -560,15 +585,29 @@ fun CallsTabContent(
 
                                 AvatarView(
                                     name = call.contactName,
-                                    seed = call.contactAvatarSeed,
-                                    size = 48.dp,
+                                    seed = if (call.isGroup && !call.groupId.isNullOrBlank()) {
+                                        "group_${call.groupId}"
+                                    } else {
+                                        call.contactAvatarSeed
+                                    },
+                                    size = dims.chatAvatarSize,
                                     showOnlineBadge = false,
-                                    photoPath = contactAvatarPhotos[call.contactId],
-                                    accentRing = call.callType == CallType.VIDEO
+                                    photoPath = if (call.isGroup) null else contactAvatarPhotos[call.contactId],
+                                    accentRing = call.callType == CallType.VIDEO || call.isGroup
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (call.isGroup) {
+                                            Icon(
+                                                imageVector = Icons.Default.Group,
+                                                contentDescription = "Group call",
+                                                tint = tokens.primaryAccent,
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .padding(end = 4.dp)
+                                            )
+                                        }
                                         Text(
                                             text = call.contactName,
                                             fontSize = 15.5.sp,
@@ -580,7 +619,12 @@ fun CallsTabContent(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         ZeroTraceStatusChip(
-                                            text = if (call.callType == CallType.VIDEO) "VIDEO" else "VOICE",
+                                            text = if (call.isGroup) {
+                                                val pCount = call.participantCount.coerceAtLeast(1)
+                                                if (call.callType == CallType.VIDEO) "GROUP VIDEO ($pCount)" else "GROUP ($pCount)"
+                                            } else {
+                                                if (call.callType == CallType.VIDEO) "VIDEO" else "VOICE"
+                                            },
                                             accent = if (call.callType == CallType.VIDEO) tokens.secondaryAccent else tokens.primaryAccent
                                         )
                                     }
@@ -605,14 +649,28 @@ fun CallsTabContent(
                                             icon = Icons.Default.Call,
                                             contentDescription = "Voice callback ${call.contactName}",
                                             accent = tokens.primaryAccent,
-                                            onClick = { onCallBack(call, CallType.AUDIO) }
+                                            onClick = {
+                                                if (call.isGroup && !call.groupId.isNullOrBlank()) {
+                                                    onGroupCallBack(call, CallType.AUDIO)
+                                                } else {
+                                                    onCallBack(call, CallType.AUDIO)
+                                                }
+                                            }
                                         )
-                                        CallActionIconButton(
-                                            icon = Icons.Default.Videocam,
-                                            contentDescription = "Video callback ${call.contactName}",
-                                            accent = tokens.secondaryAccent,
-                                            onClick = { onCallBack(call, CallType.VIDEO) }
-                                        )
+                                        if (isVideoCallsEnabled) {
+                                            CallActionIconButton(
+                                                icon = Icons.Default.Videocam,
+                                                contentDescription = "Video callback ${call.contactName}",
+                                                accent = tokens.secondaryAccent,
+                                                onClick = {
+                                                    if (call.isGroup && !call.groupId.isNullOrBlank()) {
+                                                        onGroupCallBack(call, CallType.VIDEO)
+                                                    } else {
+                                                        onCallBack(call, CallType.VIDEO)
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

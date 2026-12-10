@@ -331,3 +331,61 @@ test("rate limiting blocks token enumeration and unauthorized callers", async ()
     (err) => err.code === INVITE_ERROR.RATE_LIMITED && err.statusCode === 429
   );
 });
+
+test("rejects create, preview, accept, and revoke when invitesEnabled is false", async () => {
+  const db = createFakeRtdb({
+    system: { config: { invitesEnabled: false } },
+  });
+  const now = 1_700_000_000_000;
+  const rawToken = "DisabledInviteToken12345";
+  const tokenHash = sha256Hex(rawToken);
+
+  await assert.rejects(
+    () => createInvitation({ db, requesterUid: "uid_alice", inviteId: "inv_off", tokenHash, now }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+
+  await assert.rejects(
+    () => previewInvitation({ db, requesterUid: "uid_bob", token: rawToken, now }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+
+  await assert.rejects(
+    () => acceptInvitation({ db, requesterUid: "uid_bob", token: rawToken, now }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+
+  await assert.rejects(
+    () => revokeInvitation({ db, requesterUid: "uid_alice", inviteId: "inv_off", now }),
+    (err) => err.statusCode === 503 && err.code === "FEATURE_DISABLED"
+  );
+});
+
+test("createInvitation and previewInvitation use opaque avatarSeed when inviterAvatarSeed is omitted", async () => {
+  const db = createFakeRtdb({});
+  const now = 1_700_000_000_000;
+  const rawToken = "OpaqueSeedInviteToken123456";
+  const tokenHash = sha256Hex(rawToken);
+  const inviterUid = "FirebaseInternalUid9876543210";
+
+  await createInvitation({
+    db,
+    requesterUid: inviterUid,
+    inviteId: "inv_opaque",
+    tokenHash,
+    inviterName: "Alice",
+    inviterUsername: "alice",
+    inviterAvatarSeed: "",
+    now,
+  });
+
+  const preview = await previewInvitation({
+    db,
+    requesterUid: "uid_recipient",
+    token: rawToken,
+    now,
+  });
+
+  assert.ok(preview.inviterAvatarSeed.startsWith("zt_"));
+  assert.notEqual(preview.inviterAvatarSeed, inviterUid);
+});

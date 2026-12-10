@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.AuthState
 import com.connect.chat.data.invite.InviteShareChannel
+import com.connect.chat.data.local.PublicIdentityUtils
 import com.connect.chat.data.local.models.InvitationRecord
 import com.connect.chat.data.local.models.InviteExpiryOption
 import com.connect.chat.data.local.models.InviteMethod
@@ -116,8 +117,8 @@ fun InviteFriendsScreen(
     val authState by app.authManager.authState.collectAsStateWithLifecycle()
     val authed = authState as? AuthState.Authenticated
     val uid = authed?.uid.orEmpty()
-    val displayName = authed?.displayName ?: "ZeroTrace User"
-    val avatarSeed = authed?.avatarSeed ?: uid
+    val displayName = PublicIdentityUtils.resolvePublicDisplayName(authed?.displayName, internalUid = uid)
+    val avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(uid, authed?.avatarSeed)
     val scope = rememberCoroutineScope()
 
     val invitations by repository.getInvitationsFlow(uid).collectAsStateWithLifecycle(initialValue = emptyList())

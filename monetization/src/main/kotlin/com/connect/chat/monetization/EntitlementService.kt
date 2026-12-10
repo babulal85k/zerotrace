@@ -242,12 +242,18 @@ class EntitlementService(
         businessId: String,
         targetUid: String = "",
         targetEmail: String = "",
-        role: BusinessRole = BusinessRole.AGENT
+        role: BusinessRole = BusinessRole.AGENT,
+        targetUsername: String = ""
     ): Result<String> {
-        return backendClient.inviteBusinessMember(businessId, targetUid, targetEmail, role.name)
-            .map { json ->
-                json.optJSONObject("invitation")?.optString("inviteId").orEmpty()
-            }
+        return backendClient.inviteBusinessMember(
+            businessId = businessId,
+            targetUid = targetUid,
+            targetEmail = targetEmail,
+            role = role.name,
+            targetUsername = targetUsername
+        ).map { json ->
+            json.optJSONObject("invitation")?.optString("inviteId").orEmpty()
+        }
     }
 
     suspend fun acceptBusinessInvitation(inviteId: String): Result<VerifiedEntitlements> {
@@ -564,7 +570,9 @@ class EntitlementService(
             role = BusinessRole.fromString(data["role"] as? String),
             status = data["status"] as? String ?: "ACTIVE",
             permissions = (data["permissions"] as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
-            joinedAt = (data["joinedAt"] as? Number)?.toLong() ?: 0L
+            joinedAt = (data["joinedAt"] as? Number)?.toLong() ?: 0L,
+            displayName = data["displayName"] as? String ?: "",
+            publicHandle = data["publicHandle"] as? String ?: ""
         )
     }
 
@@ -577,7 +585,9 @@ class EntitlementService(
             role = BusinessRole.fromString(obj.optString("role")),
             status = obj.optString("status", "ACTIVE"),
             permissions = (0 until permArr.length()).map { permArr.optString(it) },
-            joinedAt = obj.optLong("joinedAt", 0L)
+            joinedAt = obj.optLong("joinedAt", 0L),
+            displayName = obj.optString("displayName"),
+            publicHandle = obj.optString("publicHandle")
         )
     }
 

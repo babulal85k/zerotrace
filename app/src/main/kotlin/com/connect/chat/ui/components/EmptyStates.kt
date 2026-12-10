@@ -39,27 +39,33 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.LocalThemeConfig
 import com.connect.chat.ui.theme.LocalZeroTraceTokens
-import com.connect.chat.ui.theme.ZeroTraceRadius
-import com.connect.chat.ui.theme.blueGlow
+import com.connect.chat.ui.theme.themeGlow
 
 @Composable
 fun EmptyChatsState(
     onStartConversation: () -> Unit,
     onFindPeople: () -> Unit,
     onInviteFriends: () -> Unit = {},
+    peopleSearchEnabled: Boolean = true,
+    invitesEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val themeConfig = LocalThemeConfig.current
+    val shapes = themeConfig.shapes
+    val dims = themeConfig.dimensions
+    val effects = themeConfig.effects
     val tokens = LocalZeroTraceTokens.current
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = dims.screenHorizontalPadding + 8.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         GlassCard(
-            shape = ZeroTraceRadius.elevatedCardShape,
+            shape = shapes.elevatedCardShape,
             elevated = true,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -73,7 +79,11 @@ fun EmptyChatsState(
                 Box(
                     modifier = Modifier
                         .size(136.dp)
-                        .blueGlow(tokens.primaryAccent, alpha = 0.24f, radiusScale = 0.95f),
+                        .themeGlow(
+                            color = themeConfig.colors.glowColor,
+                            alpha = effects.componentGlowAlpha,
+                            radiusScale = 0.95f
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     FuturisticChatOrbIllustration(
@@ -110,7 +120,7 @@ fun EmptyChatsState(
 
                 Button(
                     onClick = onStartConversation,
-                    shape = ZeroTraceRadius.buttonShape,
+                    shape = shapes.buttonShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.primaryAccent,
                         contentColor = tokens.onAccent
@@ -132,54 +142,58 @@ fun EmptyChatsState(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                if (peopleSearchEnabled) {
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedButton(
-                    onClick = onFindPeople,
-                    shape = ZeroTraceRadius.buttonShape,
-                    border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.42f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PersonSearch,
-                        contentDescription = null,
-                        tint = tokens.primaryAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Find people",
-                        color = tokens.primaryAccent,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
+                    OutlinedButton(
+                        onClick = onFindPeople,
+                        shape = shapes.buttonShape,
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PersonSearch,
+                            contentDescription = null,
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Find people",
+                            color = tokens.primaryAccent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                if (invitesEnabled) {
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedButton(
-                    onClick = onInviteFriends,
-                    shape = ZeroTraceRadius.buttonShape,
-                    border = BorderStroke(1.dp, tokens.divider),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = null,
-                        tint = tokens.primaryAccent,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Invite friends",
-                        color = tokens.primaryText,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
+                    OutlinedButton(
+                        onClick = onInviteFriends,
+                        shape = shapes.buttonShape,
+                        border = BorderStroke(1.dp, tokens.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Invite friends",
+                            color = tokens.primaryText,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))

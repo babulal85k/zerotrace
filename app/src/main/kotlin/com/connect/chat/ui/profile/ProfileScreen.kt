@@ -60,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +79,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.AuthState
+import com.connect.chat.data.local.PublicIdentityUtils
+import com.connect.chat.data.local.models.InvitationRecord
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.getAvatarColor
@@ -113,23 +116,43 @@ fun ProfileScreen(
     val isBgRunning by ConnectBackgroundService.isRunning.collectAsStateWithLifecycle()
 
     val authed = authState as? AuthState.Authenticated
-    val uid = authed?.uid ?: "local"
-    val displayName = authed?.displayName ?: "ZeroTrace User"
+    val internalUid = authed?.uid.orEmpty()
+    val displayName = PublicIdentityUtils.resolvePublicDisplayName(
+        authed?.displayName,
+        internalUid = internalUid
+    )
     val email = authed?.email.orEmpty()
     val phone = authed?.phoneNumber.orEmpty()
     val statusMsg = authed?.statusMessage ?: "🔒 Storing chats strictly on this device"
-    val avatarSeed = authed?.avatarSeed ?: uid
+    val avatarSeed = PublicIdentityUtils.opaqueAvatarSeed(internalUid.ifBlank { "local" }, authed?.avatarSeed)
     val avatarPhotoPath = authed?.avatarPhotoPath
-    val usernameSlug = remember(displayName, email) {
-        val base = email.substringBefore("@").ifBlank { displayName }
-            .lowercase()
-            .replace(Regex("[^a-z0-9._-]"), "")
-            .take(24)
-        "@${base.ifBlank { uid.take(8) }}"
+    val usernameSlug = remember(displayName, email, internalUid) {
+        PublicIdentityUtils.resolvePublicUsernameSlug(
+            email = email,
+            displayName = displayName,
+            internalUid = internalUid
+        )
     }
-    val primaryHandle = email.ifBlank { phone }.ifBlank { uid }
-    val qrPayload = remember(uid, primaryHandle, displayName) {
-        "zerotrace://user?uid=${Uri.encode(uid)}&id=${Uri.encode(primaryHandle)}&name=${Uri.encode(displayName.take(28))}"
+    val primaryHandle = PublicIdentityUtils.resolvePublicHandle(
+        phoneOrHandle = email.ifBlank { phone },
+        email = email,
+        phoneNumber = phone,
+        internalUid = internalUid
+    )
+    val shareableHandle = primaryHandle.ifBlank { usernameSlug }
+    var primaryInvite by remember { mutableStateOf<InvitationRecord?>(null) }
+    LaunchedEffect(internalUid, displayName, avatarSeed) {
+        if (internalUid.isNotBlank()) {
+            primaryInvite = runCatching {
+                app.inviteManager.getOrCreatePrimaryInvite(internalUid, displayName, avatarSeed)
+            }.getOrNull()
+        } else {
+            primaryInvite = null
+        }
+    }
+    val qrPayload = remember(primaryInvite?.inviteUrl, usernameSlug, displayName) {
+        primaryInvite?.inviteUrl?.takeIf { it.isNotBlank() }
+            ?: "zerotrace://user?handle=${Uri.encode(usernameSlug)}&name=${Uri.encode(displayName.take(28))}"
     }
 
     var showEditDialog by remember { mutableStateOf(false) }
@@ -147,8 +170,16 @@ fun ProfileScreen(
         }
     }
 
-    val presetSeeds = remember(uid) {
-        listOf(uid, "blue_0", "cyan_1", "navy_2", "sky_3", "cobalt_4", "arctic_5")
+    val presetSeeds = remember(internalUid) {
+        listOf(
+            PublicIdentityUtils.opaqueAvatarSeed(internalUid.ifBlank { "local" }),
+            "blue_0",
+            "cyan_1",
+            "navy_2",
+            "sky_3",
+            "cobalt_4",
+            "arctic_5"
+        )
     }
 
     if (showEditDialog) {
@@ -482,7 +513,7 @@ fun ProfileScreen(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Share your ID ($primaryHandle) so trusted contacts can find and save you on ZeroTrace.",
+                                text = "Share your QR code or handle ($shareableHandle) so trusted contacts can find and connect with you on ZeroTrace.",
                                 fontSize = 12.sp,
                                 color = tokens.secondaryText,
                                 textAlign = TextAlign.Center
@@ -494,8 +525,13 @@ fun ProfileScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        copyText("ZeroTrace ID", primaryHandle)
-                                        Toast.makeText(context, "Copied ZeroTrace ID", Toast.LENGTH_SHORT).show()
+                                        val valueToCopy = primaryInvite?.inviteUrl?.takeIf { it.isNotBlank() } ?: shareableHandle
+                                        copyText("ZeroTrace Handle", valueToCopy)
+                                        Toast.makeText(
+                                            context,
+                                            if (primaryInvite != null) "Copied ZeroTrace Invite Link" else "Copied $shareableHandle",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     },
                                     shape = ZeroTraceRadius.buttonShape,
                                     border = BorderStroke(1.dp, tokens.divider),
@@ -503,16 +539,18 @@ fun ProfileScreen(
                                 ) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Copy ID", color = tokens.primaryAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(if (primaryInvite != null) "Copy Link" else "Copy Handle", color = tokens.primaryAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Button(
                                     onClick = {
+                                        val shareText = if (primaryInvite != null) {
+                                            "Connect with me on ZeroTrace! Open my invite: ${primaryInvite!!.inviteUrl}"
+                                        } else {
+                                            "Connect with me on ZeroTrace! Search my handle: $shareableHandle ($displayName)"
+                                        }
                                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "Connect with me on ZeroTrace! Search my ID: $primaryHandle ($displayName)"
-                                            )
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
                                         }
                                         context.startActivity(Intent.createChooser(sendIntent, "Share ZeroTrace Profile"))
                                     },

@@ -370,6 +370,22 @@ object AdminJsonParsers {
             }.getOrDefault(AnnouncementLevel.INFO),
             requireProForApp = bool(sc, "requireProForApp"),
             subscriptionsMenuEnabled = bool(sc, "subscriptionsMenuEnabled", true),
+            messagingEnabled = bool(sc, "messagingEnabled", true),
+            mediaSharingEnabled = bool(sc, "mediaSharingEnabled", true),
+            voiceMessagesEnabled = bool(sc, "voiceMessagesEnabled", true),
+            callsEnabled = bool(sc, "callsEnabled", true),
+            videoCallsEnabled = bool(sc, "videoCallsEnabled", true),
+            statusStoriesEnabled = bool(sc, "statusStoriesEnabled", true),
+            vaultEnabled = bool(sc, "vaultEnabled", true),
+            smartRepliesEnabled = bool(sc, "smartRepliesEnabled", true),
+            liveTypingEnabled = bool(sc, "liveTypingEnabled", true),
+            messageEditingEnabled = bool(sc, "messageEditingEnabled", true),
+            reactionsEnabled = bool(sc, "reactionsEnabled", true),
+            messageForwardingEnabled = bool(sc, "messageForwardingEnabled", true),
+            disappearingMessagesEnabled = bool(sc, "disappearingMessagesEnabled", true),
+            invitesEnabled = bool(sc, "invitesEnabled", true),
+            peopleSearchEnabled = bool(sc, "peopleSearchEnabled", true),
+            businessFeaturesEnabled = bool(sc, "businessFeaturesEnabled", true),
             updatedAt = longVal(sc, "updatedAt"),
             updatedBy = str(sc, "updatedBy")
         )
@@ -1101,6 +1117,22 @@ class SuperAdminBackendClient(
                         put("announcementLevel", config.announcementLevel.name)
                         put("requireProForApp", config.requireProForApp)
                         put("subscriptionsMenuEnabled", config.subscriptionsMenuEnabled)
+                        put("messagingEnabled", config.messagingEnabled)
+                        put("mediaSharingEnabled", config.mediaSharingEnabled)
+                        put("voiceMessagesEnabled", config.voiceMessagesEnabled)
+                        put("callsEnabled", config.callsEnabled)
+                        put("videoCallsEnabled", config.videoCallsEnabled)
+                        put("statusStoriesEnabled", config.statusStoriesEnabled)
+                        put("vaultEnabled", config.vaultEnabled)
+                        put("smartRepliesEnabled", config.smartRepliesEnabled)
+                        put("liveTypingEnabled", config.liveTypingEnabled)
+                        put("messageEditingEnabled", config.messageEditingEnabled)
+                        put("reactionsEnabled", config.reactionsEnabled)
+                        put("messageForwardingEnabled", config.messageForwardingEnabled)
+                        put("disappearingMessagesEnabled", config.disappearingMessagesEnabled)
+                        put("invitesEnabled", config.invitesEnabled)
+                        put("peopleSearchEnabled", config.peopleSearchEnabled)
+                        put("businessFeaturesEnabled", config.businessFeaturesEnabled)
                     }
                 )
             }

@@ -75,7 +75,8 @@ class MonetizationBackendClient(
             FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token
         }.getOrNull()
     },
-    private val transport: BackendHttpTransport = UrlConnectionBackendTransport()
+    private val transport: BackendHttpTransport = UrlConnectionBackendTransport(),
+    private val idTokenProvider: (suspend () -> String?)? = null
 ) {
     companion object {
         private const val TAG = "MonetizationBackend"
@@ -84,10 +85,15 @@ class MonetizationBackendClient(
 
     suspend fun post(functionName: String, payload: JSONObject = JSONObject()): Result<JSONObject> {
         return runCatching {
-            val user = authProvider().currentUser
-                ?: throw IllegalStateException("Sign in required for $functionName")
-            val idToken = user.getIdToken(false).await().token
-                ?: throw IllegalStateException("Missing Firebase ID token")
+            val idToken = if (idTokenProvider != null) {
+                idTokenProvider.invoke()
+                    ?: throw IllegalStateException("Sign in required for $functionName")
+            } else {
+                val user = authProvider().currentUser
+                    ?: throw IllegalStateException("Sign in required for $functionName")
+                user.getIdToken(false).await().token
+                    ?: throw IllegalStateException("Missing Firebase ID token")
+            }
             val appCheckToken = appCheckTokenProvider()
             val url = "${functionsBaseUrl.trimEnd('/')}/$functionName"
 
@@ -101,7 +107,7 @@ class MonetizationBackendClient(
             if (response.statusCode !in 200..299) {
                 val message = json.optString("error").ifBlank { "Backend error (${response.statusCode})" }
                 val code = json.optString("code")
-                Log.w(TAG, "$functionName failed ($code / ${response.statusCode}): $message")
+                runCatching { Log.w(TAG, "$functionName failed ($code / ${response.statusCode}): $message") }
                 throw BackendHttpException(response.statusCode, code, message)
             }
             json
@@ -162,12 +168,14 @@ class MonetizationBackendClient(
         businessId: String,
         targetUid: String = "",
         targetEmail: String = "",
-        role: String = "AGENT"
+        role: String = "AGENT",
+        targetUsername: String = ""
     ): Result<JSONObject> {
         val body = JSONObject().apply {
             put("businessId", businessId)
             if (targetUid.isNotBlank()) put("targetUid", targetUid)
             if (targetEmail.isNotBlank()) put("targetEmail", targetEmail)
+            if (targetUsername.isNotBlank()) put("targetUsername", targetUsername)
             put("role", role)
         }
         return post("inviteBusinessMember", body)
@@ -234,4 +242,6 @@ class MonetizationBackendClient(
         }
         return post("recordAdEvent", body)
     }
+
+    suspend fun deleteUserAccount(): Result<JSONObject> = post("deleteUserAccount")
 }

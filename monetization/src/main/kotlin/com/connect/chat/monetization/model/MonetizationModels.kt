@@ -280,7 +280,9 @@ data class BusinessMember(
     val role: BusinessRole,
     val status: String,
     val permissions: List<String> = emptyList(),
-    val joinedAt: Long = 0L
+    val joinedAt: Long = 0L,
+    val displayName: String = "",
+    val publicHandle: String = ""
 )
 
 data class BusinessAccount(

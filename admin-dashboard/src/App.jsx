@@ -12,16 +12,23 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  Power,
   Radio,
   RotateCcw,
   ScrollText,
   Settings,
   Shield,
   Sliders,
+  ToggleLeft,
   Users
 } from "lucide-react";
 import { multiFactor, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { auth } from "./firebase";
+import {
+  buildEnableAllFeaturesPayload,
+  buildFeatureTogglePayload,
+  buildGlobalDisableConfigPayload
+} from "./utils/dashboardUtils";
 import {
   bootstrapAdminClaims,
   createBusinessAccountAdmin,
@@ -54,6 +61,7 @@ import {
 } from "./components/ControlsAndReports";
 import {
   AbuseReportsSection,
+  FeatureControlsSection,
   InvitesGrowthSection,
   LiveActivitySection,
   PlatformUsersSection,
@@ -63,6 +71,7 @@ import {
 const NAV_ITEMS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard, roles: ["super_admin", "subscription_manager", "finance_readonly"] },
   { id: "users", label: "Users & Moderation", icon: Users, roles: ["super_admin", "subscription_manager", "finance_readonly"] },
+  { id: "features", label: "Feature Controls", icon: ToggleLeft, roles: ["super_admin"] },
   { id: "abuseReports", label: "Abuse Reports", icon: Flag, roles: ["super_admin", "subscription_manager"] },
   { id: "invites", label: "Invites & Growth", icon: Link2, roles: ["super_admin", "subscription_manager", "finance_readonly"] },
   { id: "system", label: "System & Banners", icon: Sliders, roles: ["super_admin"] },
@@ -322,9 +331,35 @@ export default function App() {
               <small style={{ color: "var(--text-secondary)" }}>Firebase Project: connect-cd680 • Region: asia-southeast1</small>
             </div>
           </div>
-          {!mfaEnrolled && (
-            <span className="pill pill-amber">Security Notice: Enroll MFA on Admin Auth Account</span>
-          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                className="btn"
+                disabled={loadingData}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  background: platformData.systemConfig?.maintenanceMode ? "#16a34a" : "#dc2626",
+                  color: "#ffffff"
+                }}
+                onClick={async () => {
+                  const nextDisabled = !Boolean(platformData.systemConfig?.maintenanceMode);
+                  const payload = buildGlobalDisableConfigPayload(platformData.systemConfig, nextDisabled);
+                  await updateSystemConfig(payload);
+                  notify(nextDisabled ? "App disabled for all users." : "App re-enabled for all users.");
+                  await loadAllData();
+                }}
+              >
+                <Power size={15} />
+                <span>{platformData.systemConfig?.maintenanceMode ? "Re-enable App" : "Disable App for All"}</span>
+              </button>
+            )}
+            {!mfaEnrolled && (
+              <span className="pill pill-amber">Security Notice: Enroll MFA on Admin Auth Account</span>
+            )}
+          </div>
         </div>
 
         {toast && (
@@ -376,6 +411,26 @@ export default function App() {
             onRevokeInvite={async (payload) => {
               await revokeInviteToken(payload);
               notify("Invite token revoked across link, QR, and referral code.");
+              await loadAllData();
+            }}
+          />
+        )}
+        {activeTab === "features" && (
+          <FeatureControlsSection
+            systemConfig={platformData.systemConfig}
+            canManage={isSuperAdmin}
+            onToggleFeature={async (feature, enabled) => {
+              const payload = buildFeatureTogglePayload(platformData.systemConfig, feature.key, enabled);
+              await updateSystemConfig(payload);
+              setPlatformData((prev) => ({ ...prev, systemConfig: { ...(prev.systemConfig || {}), ...payload } }));
+              notify(`${feature.title} ${enabled ? "enabled" : "disabled"}.`);
+              await loadAllData();
+            }}
+            onEnableAllFeatures={async () => {
+              const payload = buildEnableAllFeaturesPayload(platformData.systemConfig);
+              await updateSystemConfig(payload);
+              setPlatformData((prev) => ({ ...prev, systemConfig: { ...(prev.systemConfig || {}), ...payload } }));
+              notify("All features enabled.");
               await loadAllData();
             }}
           />

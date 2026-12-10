@@ -12,9 +12,8 @@ import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.ui.chat.MessageBubbleItem
-import com.connect.chat.ui.theme.ConnectIncomingBubbleDark
-import com.connect.chat.ui.theme.ConnectOutgoingBubbleDark
 import com.connect.chat.ui.theme.ConnectTheme
+import com.connect.chat.ui.theme.LocalThemeColors
 import com.connect.chat.ui.vault.VaultTabContent
 
 @Preview(showBackground = true)
@@ -58,6 +57,7 @@ fun ChatsTabPreview() {
 @Composable
 fun MessageBubblePreview() {
     ConnectTheme(darkTheme = true) {
+        val themeColors = LocalThemeColors.current
         Box(modifier = Modifier.padding(16.dp)) {
             MessageBubbleItem(
                 message = Message(
@@ -71,8 +71,8 @@ fun MessageBubblePreview() {
                     timestamp = System.currentTimeMillis()
                 ),
                 isOutgoing = true,
-                outgoingBg = ConnectOutgoingBubbleDark,
-                incomingBg = ConnectIncomingBubbleDark
+                outgoingBg = themeColors.outgoingBubbleStart,
+                incomingBg = themeColors.incomingBubble
             )
         }
     }

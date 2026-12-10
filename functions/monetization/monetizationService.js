@@ -27,6 +27,20 @@ function makeError(message, statusCode = 400, code = "BAD_REQUEST") {
   return err;
 }
 
+async function assertBusinessFeatureEnabled(rtdb, isAdminOverride = false) {
+  if (isAdminOverride || !rtdb || typeof rtdb.ref !== "function") return;
+  const [disabledSnap, bizEnabledSnap] = await Promise.all([
+    rtdb.ref("system/config/maintenanceMode").once("value"),
+    rtdb.ref("system/config/businessFeaturesEnabled").once("value"),
+  ]);
+  if (disabledSnap.val() === true) {
+    throw makeError("ZeroTrace is currently disabled by the administrator.", 503, "APP_DISABLED");
+  }
+  if (bizEnabledSnap.val() === false) {
+    throw makeError("Business accounts & directory are currently disabled by the administrator.", 503, "FEATURE_DISABLED");
+  }
+}
+
 function dayKeyFromMs(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -596,6 +610,26 @@ async function restorePurchases({
   };
 }
 
+async function resolveRtdbPublicIdentity(rtdb, uid) {
+  if (!rtdb || typeof rtdb.ref !== "function" || !uid) {
+    return { displayName: "", publicHandle: "" };
+  }
+  try {
+    const snap = await rtdb.ref(`users/${uid}`).once("value");
+    if (!snap.exists()) return { displayName: "", publicHandle: "" };
+    const val = snap.val() || {};
+    const rawName = typeof val.name === "string" ? val.name.trim() : "";
+    const displayName = rawName && rawName !== uid ? rawName : "";
+    const rawUsername = typeof val.username === "string" ? val.username.trim().replace(/^@+/, "") : "";
+    const rawEmail = typeof val.email === "string" ? val.email.trim() : "";
+    const rawPhone = typeof val.phoneNumber === "string" ? val.phoneNumber.trim() : "";
+    const publicHandle = rawUsername ? `@${rawUsername}` : (rawEmail || rawPhone || "");
+    return { displayName, publicHandle };
+  } catch (_e) {
+    return { displayName: "", publicHandle: "" };
+  }
+}
+
 async function getSubscriptionStatus({ firestore, rtdb = null, uid, now = Date.now() }) {
   if (!uid) throw makeError("Authentication required.", 401, "UNAUTHENTICATED");
   const [subSnap, entSnap, adPrefsSnap, adConfig] = await Promise.all([
@@ -614,9 +648,23 @@ async function getSubscriptionStatus({ firestore, rtdb = null, uid, now = Date.n
     const bizSnap = await firestore.doc(`businesses/${entitlements.businessId}`).get();
     if (bizSnap.exists) {
       const membersSnap = await firestore.collection(`businesses/${entitlements.businessId}/members`).get();
+      const rawMembers = membersSnap.docs.map((d) => d.data());
+      const enrichedMembers = await Promise.all(
+        rawMembers.map(async (m) => {
+          if (m.displayName && m.displayName !== m.uid) {
+            return m;
+          }
+          const pub = await resolveRtdbPublicIdentity(rtdb, m.uid);
+          return {
+            ...m,
+            displayName: pub.displayName || m.displayName || "",
+            publicHandle: pub.publicHandle || m.publicHandle || "",
+          };
+        })
+      );
       business = {
         ...bizSnap.data(),
-        members: membersSnap.docs.map((d) => d.data()),
+        members: enrichedMembers,
       };
     }
   }
@@ -644,6 +692,7 @@ async function createBusinessAccount({
   now = Date.now(),
 }) {
   if (!uid) throw makeError("Authentication required.", 401, "UNAUTHENTICATED");
+  await assertBusinessFeatureEnabled(rtdb, isAdminOverride);
   const cleanName = String(name || "").trim();
   if (cleanName.length < 2 || cleanName.length > 80) {
     throw makeError("Business name must be between 2 and 80 characters.", 400, "INVALID_BUSINESS_NAME");
@@ -686,12 +735,15 @@ async function createBusinessAccount({
     schemaVersion: SCHEMA_VERSION,
   };
 
+  const ownerPub = await resolveRtdbPublicIdentity(rtdb, uid);
   const ownerMember = {
     uid,
     businessId,
     role: BUSINESS_ROLES.OWNER,
     status: "ACTIVE",
     permissions: ["MANAGE_BILLING", "MANAGE_STAFF", "MANAGE_PROFILE", "TEAM_INBOX", "VIEW_ANALYTICS"],
+    displayName: ownerPub.displayName,
+    publicHandle: ownerPub.publicHandle,
     joinedAt: now,
     updatedAt: now,
   };
@@ -721,24 +773,42 @@ function permissionsForBusinessRole(role) {
 
 async function inviteBusinessMember({
   firestore,
+  rtdb = null,
   businessId,
   inviterUid,
   targetUid = "",
   targetEmail = "",
+  targetUsername = "",
   role = BUSINESS_ROLES.AGENT,
   now = Date.now(),
 }) {
   if (!inviterUid) throw makeError("Authentication required.", 401, "UNAUTHENTICATED");
+  await assertBusinessFeatureEnabled(rtdb, false);
   if (!businessId) throw makeError("businessId is required.", 400, "MISSING_BUSINESS_ID");
 
   const validRoles = [BUSINESS_ROLES.ADMIN, BUSINESS_ROLES.AGENT, BUSINESS_ROLES.ANALYST];
   if (!validRoles.includes(role)) {
     throw makeError("Invalid staff role. Use ADMIN, AGENT, or ANALYST.", 400, "INVALID_ROLE");
   }
-  const cleanTargetUid = String(targetUid || "").trim();
+  let cleanTargetUid = String(targetUid || "").trim();
   const cleanTargetEmail = String(targetEmail || "").trim().toLowerCase();
-  if (!cleanTargetUid && !cleanTargetEmail) {
-    throw makeError("Provide targetUid or targetEmail.", 400, "MISSING_TARGET");
+  const cleanTargetUsername = String(targetUsername || "").trim().replace(/^@+/, "").toLowerCase();
+  if (!cleanTargetUid && !cleanTargetEmail && !cleanTargetUsername) {
+    throw makeError("Provide a staff email or @username.", 400, "MISSING_TARGET");
+  }
+
+  if (!cleanTargetUid && cleanTargetUsername && rtdb && typeof rtdb.ref === "function") {
+    const snap = await rtdb.ref("users").orderByChild("usernameLower").equalTo(cleanTargetUsername).once("value");
+    if (snap.exists()) {
+      snap.forEach((child) => {
+        if (!cleanTargetUid) {
+          cleanTargetUid = child.key || child.child("uid").val() || "";
+        }
+      });
+    }
+    if (!cleanTargetUid) {
+      throw makeError(`No ZeroTrace user found for @${cleanTargetUsername}.`, 404, "TARGET_USER_NOT_FOUND");
+    }
   }
 
   const bizRef = firestore.doc(`businesses/${businessId}`);
@@ -784,6 +854,7 @@ async function inviteBusinessMember({
       businessName: biz.name,
       inviterUid,
       targetUid: cleanTargetUid,
+      targetUsername: cleanTargetUsername,
       targetEmailHash: cleanTargetEmail ? sha256(cleanTargetEmail) : "",
       role,
       status: "PENDING",
@@ -801,8 +872,10 @@ async function inviteBusinessMember({
 
 async function acceptBusinessInvitation({ firestore, rtdb = null, inviteId, uid, userEmail = "", now = Date.now() }) {
   if (!uid) throw makeError("Authentication required.", 401, "UNAUTHENTICATED");
+  await assertBusinessFeatureEnabled(rtdb, false);
   if (!inviteId) throw makeError("inviteId is required.", 400, "MISSING_INVITE_ID");
 
+  const memberPub = await resolveRtdbPublicIdentity(rtdb, uid);
   const inviteRef = firestore.doc(`businessInvitations/${inviteId}`);
   const result = await firestore.runTransaction(async (tx) => {
     const inviteSnap = await tx.get(inviteRef);
@@ -846,6 +919,8 @@ async function acceptBusinessInvitation({ firestore, rtdb = null, inviteId, uid,
       role: inv.role || BUSINESS_ROLES.AGENT,
       status: "ACTIVE",
       permissions: permissionsForBusinessRole(inv.role),
+      displayName: memberPub.displayName,
+      publicHandle: memberPub.publicHandle || (userEmail || ""),
       joinedAt: now,
       updatedAt: now,
     });
@@ -971,7 +1046,8 @@ async function updateBusinessSettings({
   return { business: updatedSnap.data() };
 }
 
-async function listPublicBusinesses({ firestore, query = "", limit = 25 }) {
+async function listPublicBusinesses({ firestore, rtdb = null, query = "", limit = 25 }) {
+  await assertBusinessFeatureEnabled(rtdb, false);
   const snap = await firestore
     .collection("businesses")
     .where("isPublic", "==", true)
@@ -1456,6 +1532,91 @@ async function setAdminRole({ firestore, auth, actor, targetUid, role, now = Dat
   return { updated: true, targetUid, role };
 }
 
+async function deleteUserAccount({
+  firestore,
+  rtdb = null,
+  auth = null,
+  decoded,
+  now = Date.now(),
+}) {
+  const uid = decoded?.uid;
+  if (!uid) throw makeError("Authentication required.", 401, "UNAUTHENTICATED");
+
+  const authTimeSec = Number(decoded.auth_time || 0);
+  const nowSec = Math.floor(now / 1000);
+  if (authTimeSec > 0 && nowSec - authTimeSec > 300) {
+    throw makeError(
+      "For security, please Sign Out and Sign In again before deleting your account.",
+      403,
+      "RECENT_LOGIN_REQUIRED"
+    );
+  }
+
+  if (rtdb && typeof rtdb.ref === "function") {
+    const rtdbUpdates = {
+      [`users/${uid}`]: null,
+      [`presence/${uid}`]: null,
+      [`transit/${uid}`]: null,
+      [`live/${uid}`]: null,
+      [`blocks/${uid}`]: null,
+      [`contacts/${uid}`]: null,
+      [`savedContacts/${uid}`]: null,
+      [`avatars/${uid}`]: null,
+      [`discoveryStatus/${uid}`]: null,
+      [`userStats/${uid}`]: null,
+      [`userInvites/${uid}`]: null,
+      [`userActiveRecipientInvites/${uid}`]: null,
+    };
+
+    const idxSnap = await rtdb.ref("discoveryIndex").orderByChild("uid").equalTo(uid).once("value");
+    if (idxSnap.exists()) {
+      idxSnap.forEach((child) => {
+        if (child.key) {
+          rtdbUpdates[`discoveryIndex/${child.key}`] = null;
+        }
+      });
+    }
+
+    await rtdb.ref().update(rtdbUpdates);
+  }
+
+  if (firestore) {
+    const batch = firestore.batch();
+    batch.delete(firestore.doc(`users/${uid}/monetization/subscription`));
+    batch.delete(firestore.doc(`users/${uid}/monetization/entitlements`));
+    batch.delete(firestore.doc(`users/${uid}/monetization/adPreferences`));
+
+    const bizSnap = await firestore.collection("businesses").where("memberUids", "array-contains", uid).get();
+    for (const doc of bizSnap.docs) {
+      const data = doc.data() || {};
+      const nextMembers = (Array.isArray(data.memberUids) ? data.memberUids : []).filter((id) => id !== uid);
+      if (data.ownerUid === uid) {
+        batch.update(doc.ref, { status: "DELETED", memberUids: nextMembers, updatedAt: now });
+      } else {
+        batch.update(doc.ref, { memberUids: nextMembers, updatedAt: now });
+        batch.update(firestore.doc(`businesses/${doc.id}/members/${uid}`), {
+          status: "REMOVED",
+          removedAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+    await batch.commit();
+  }
+
+  if (auth && typeof auth.deleteUser === "function") {
+    try {
+      await auth.deleteUser(uid);
+    } catch (err) {
+      if (err?.code !== "auth/user-not-found") {
+        throw err;
+      }
+    }
+  }
+
+  return { deleted: true, deletedAt: now };
+}
+
 module.exports = {
   sha256,
   makeError,
@@ -1482,4 +1643,5 @@ module.exports = {
   adminListMonetizationData,
   bootstrapAdminClaims,
   setAdminRole,
+  deleteUserAccount,
 };

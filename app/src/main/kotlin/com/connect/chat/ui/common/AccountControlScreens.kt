@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,6 +143,11 @@ fun MaintenanceModeScreen(
     onSignOut: () -> Unit
 ) {
     val tokens = LocalZeroTraceTokens.current
+    val isKillSwitch = config.maintenanceMessage.contains("disabled", ignoreCase = true)
+    val badgeColor = if (isKillSwitch) tokens.error else tokens.warning
+    val badgeIcon = if (isKillSwitch) Icons.Default.Block else Icons.Default.Build
+    val titleText = if (isKillSwitch) "App Temporarily Disabled" else "Scheduled Maintenance"
+
     ConnectAmbientBackground {
         Box(
             modifier = Modifier
@@ -160,13 +166,13 @@ fun MaintenanceModeScreen(
                         modifier = Modifier
                             .size(60.dp)
                             .clip(CircleShape)
-                            .background(tokens.warning.copy(alpha = 0.16f)),
+                            .background(badgeColor.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Build, contentDescription = null, tint = tokens.warning, modifier = Modifier.size(30.dp))
+                        Icon(badgeIcon, contentDescription = null, tint = badgeColor, modifier = Modifier.size(30.dp))
                     }
                     Text(
-                        text = "Scheduled Maintenance",
+                        text = titleText,
                         color = tokens.primaryText,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
@@ -379,4 +385,52 @@ fun AbuseReportDialog(
             }
         }
     )
+}
+
+@Composable
+fun FeatureDisabledPlaceholder(
+    title: String,
+    message: String,
+    icon: ImageVector = Icons.Default.Block,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalZeroTraceTokens.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        GlassCard(shape = ZeroTraceRadius.elevatedCardShape, elevated = true) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .background(tokens.warning.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = tokens.warning, modifier = Modifier.size(28.dp))
+                }
+                Text(
+                    text = title,
+                    color = tokens.primaryText,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = message,
+                    color = tokens.secondaryText,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 18.sp
+                )
+            }
+        }
+    }
 }

@@ -18,14 +18,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.connect.chat.ui.theme.ZeroTraceMainBg
+import com.connect.chat.ui.theme.LocalZeroTraceTokens
 
 @Composable
 fun QrCodeView(
     payload: String,
     modifier: Modifier = Modifier,
     size: Dp = 188.dp,
-    foregroundColor: Color = ZeroTraceMainBg,
+    foregroundColor: Color = if (LocalZeroTraceTokens.current.isDark) {
+        LocalZeroTraceTokens.current.mainBg
+    } else {
+        LocalZeroTraceTokens.current.primaryText
+    },
     backgroundColor: Color = Color.White
 ) {
     val matrix = remember(payload) { QrEncoder.encode(payload) }
@@ -36,7 +40,7 @@ fun QrCodeView(
             .clip(RoundedCornerShape(18.dp))
             .background(backgroundColor)
             .padding(14.dp)
-            .semantics { contentDescription = "Profile QR Code for sharing ZeroTrace ID" },
+            .semantics { contentDescription = "Profile QR Code for sharing ZeroTrace invite" },
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
